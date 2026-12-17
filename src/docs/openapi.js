@@ -12,6 +12,13 @@ function ref2(name) {
 }
 
 const op = (tags, summary, extra = {}) => ({ tags, summary, responses: { 200: ok(), ...std }, ...extra });
+const pub = (summary, extra = {}) => ({ ...op(['Website (public)'], summary, extra), security: [] });
+const q = (name, required = false) => ({ name, in: 'query', required, schema: { type: 'string' } });
+const path = (name) => ({ name, in: 'path', required: true, schema: { type: 'string' } });
+const crudPaths = (base, what) => ({
+  [base]: { get: op(['Website admin'], `List ${what.toLowerCase()}`), post: op(['Website admin'], `Create (${what.toLowerCase()})`) },
+  [`${base}/{id}`]: { patch: op(['Website admin'], `Update (${what.toLowerCase()})`, { parameters: idParam }), delete: op(['Website admin'], `Delete (${what.toLowerCase()})`, { parameters: idParam }) },
+});
 
 export const openapi = {
   openapi: '3.1.0',
@@ -42,6 +49,17 @@ export const openapi = {
   components: {
     securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
     schemas: {
+      EstimateRequest: {
+        type: 'object',
+        required: ['cityId', 'localityId', 'serviceId', 'packageId', 'units'],
+        properties: {
+          cityId: { type: 'string' }, localityId: { type: 'string' }, serviceId: { type: 'string' }, packageId: { type: 'string' },
+          units: { type: 'integer', minimum: 1, maximum: 365 }, startDate: { type: 'string', format: 'date' },
+          shiftType: { enum: ['DAY', 'NIGHT', 'FULL_DAY'] },
+          qualification: { enum: ['CAREGIVER', 'ANM', 'GNM', 'BSC_NURSING', 'ICU_TRAINED_NURSE', 'PHYSIOTHERAPIST'] },
+          minExperienceYears: { type: 'integer' }, addonCodes: { type: 'array', items: { type: 'string' } }, promoCode: { type: 'string' },
+        },
+      },
       Error: { type: 'object', properties: { error: { type: 'object', properties: { code: { type: 'string' }, message: { type: 'string' }, details: {}, requestId: { type: 'string' } } } } },
       LoginRequest: { type: 'object', required: ['identifier', 'password'], properties: { identifier: { type: 'string', description: 'email or mobile' }, password: { type: 'string' }, portal: { enum: ['mobile', 'admin'] }, device: { type: 'object', properties: { deviceId: { type: 'string' }, deviceName: { type: 'string' }, platform: { enum: ['ios', 'android', 'web'] } } } } },
       TokenPair: { type: 'object', properties: { accessToken: { type: 'string' }, refreshToken: { type: 'string' }, user: ref('User') } },
@@ -207,5 +225,59 @@ export const openapi = {
     '/admin/reports/export': { get: op(['Reports'], 'Export CSV / XLSX') },
     '/admin/audit': { get: op(['Audit'], 'Audit log') },
     '/admin/settings': { get: op(['Settings'], 'Get settings'), put: op(['Settings'], 'Update settings') },
+
+    // ---------------- CareNest website: public (no auth) ----------------
+    '/public/site': { get: pub('Contact details, social links and city links') },
+    '/public/content': { get: pub('Admin-edited page text (stats only when enabled)') },
+    '/public/faqs': { get: pub('FAQs') },
+    '/public/services': { get: pub('Website services with starting prices', { parameters: [q('cityId')] }) },
+    '/public/services/{slug}': { get: pub('Service, its packages and cities', { parameters: [path('slug')] }) },
+    '/public/cities': { get: pub('Active cities with serviceable-area counts') },
+    '/public/cities/{slug}': { get: pub('City page: serviceable localities, services, packages, testimonials', { parameters: [path('slug')] }) },
+    '/public/localities': { get: pub('All localities of a city with isServiceable', { parameters: [q('cityId', true)] }) },
+    '/public/serviceability': { get: pub('Can we take a booking here?', { parameters: [q('cityId'), q('localityId'), q('pincode'), q('serviceId')] }) },
+    '/public/pricing': { get: pub('Packages (city prices resolved) and optional add-ons', { parameters: [q('cityId'), q('serviceId')] }) },
+    '/public/pricing/estimate': { post: pub('Itemised price estimate', { requestBody: body(ref('EstimateRequest')) }) },
+    '/public/nurses': { get: pub('Approved public nurse profiles', { parameters: [q('cityId'), q('serviceId')] }) },
+    '/public/testimonials': { get: pub('Approved testimonials with consent', { parameters: [q('cityId')] }) },
+    '/public/blog': { get: pub('Published care guides') },
+    '/public/blog/{slug}': { get: pub('Care guide', { parameters: [path('slug')] }) },
+    '/public/media/{id}': { get: pub('Website image', { parameters: idParam }) },
+    '/public/requests': { post: pub('Create a booking (BOOKING), callback request (CALLBACK) or contact message (CONTACT)', { requestBody: body({ type: 'object', description: 'See docs/website/API.md', required: ['type', 'contact'] }) }) },
+    '/public/requests/track': { post: pub('Track a request by reference + phone (status only)', { requestBody: body({ type: 'object', required: ['reference', 'phone'], properties: { reference: { type: 'string' }, phone: { type: 'string' } } }) }) },
+
+    // ---------------- CareNest website: admin ----------------
+    '/admin/website-requests': { get: op(['Website admin'], 'List bookings / enquiries with filters and counts') },
+    '/admin/website-requests/{id}': { get: op(['Website admin'], 'Request detail, allowed next statuses, messages', { parameters: idParam }), patch: op(['Website admin'], 'Change status (reason for cancel/reject), note, schedule, coordinator', { parameters: idParam }) },
+    '/admin/website-requests/{id}/nurse-suggestions': { get: op(['Website admin'], 'Ranked nurse suggestions', { parameters: idParam }) },
+    '/admin/website-requests/{id}/assign-nurse': { post: op(['Website admin'], 'Assign a nurse (creates patient + assignment)', { parameters: idParam }) },
+    '/admin/website-requests/{id}/convert': { post: op(['Website admin'], 'Create patient record', { parameters: idParam }) },
+    '/admin/website-requests/{id}/messages': { get: op(['Website admin'], 'Customer message log', { parameters: idParam }) },
+    '/admin/website-requests/{id}/notify': { post: op(['Website admin'], 'Re-send current status message', { parameters: idParam }) },
+    '/admin/website/me': { get: op(['Website admin'], 'My admin role and permissions') },
+    '/admin/website/stats': { get: op(['Website admin'], 'Booking dashboard figures') },
+    ...crudPaths('/admin/website/cities', 'Cities'),
+    ...crudPaths('/admin/website/localities', 'Localities'),
+    '/admin/website/localities/bulk': { post: op(['Website admin'], 'Bulk add localities ("Name: pincodes" per line)') },
+    ...crudPaths('/admin/website/packages', 'Pricing packages'),
+    ...crudPaths('/admin/website/rules', 'Pricing rules'),
+    '/admin/website/pricing/preview': { post: op(['Website admin'], 'Preview an estimate') },
+    ...crudPaths('/admin/website/testimonials', 'Testimonials'),
+    ...crudPaths('/admin/website/blog', 'Care guides'),
+    '/admin/website/media': { get: op(['Website admin'], 'Image library'), post: op(['Website admin'], 'Upload image (multipart "file")') },
+    '/admin/website/media/{id}': { patch: op(['Website admin'], 'Edit alt text / credit', { parameters: idParam }), delete: op(['Website admin'], 'Delete (blocked while in use)', { parameters: idParam }) },
+    '/admin/website/services': { get: op(['Website admin'], 'Services with website fields') },
+    '/admin/website/services/{id}': { patch: op(['Website admin'], 'Edit website fields of a service', { parameters: idParam }) },
+    '/admin/website/nurses': { get: op(['Website admin'], 'Nurses with public profiles'), post: op(['Website admin'], 'Create nurse account') },
+    '/admin/website/nurses/{id}': { patch: op(['Website admin'], 'Edit public profile', { parameters: idParam }) },
+    '/admin/website/nurses/{id}/approval': { post: op(['Website admin'], 'Approve / withdraw public profile', { parameters: idParam }) },
+    '/admin/website/nurses/{id}/status': { post: op(['Website admin'], 'Activate / suspend nurse', { parameters: idParam }) },
+    '/admin/website/nurses/{id}/assignments': { get: op(['Website admin'], 'Nurse assignment history', { parameters: idParam }) },
+    '/admin/website/team': { get: op(['Website admin'], 'Admin users and roles (Super Admin)'), post: op(['Website admin'], 'Create admin user') },
+    '/admin/website/team/{id}': { patch: op(['Website admin'], 'Change role / status', { parameters: idParam }) },
+    '/admin/website-content': { get: op(['Website admin'], 'Website text'), put: op(['Website admin'], 'Save sections') },
+    '/admin/website-content/reset': { post: op(['Website admin'], 'Restore default text for sections') },
+    '/admin/website-content/messages': { get: op(['Website admin'], 'Customer message templates'), put: op(['Website admin'], 'Save templates') },
+    '/admin/website-content/messages/reset': { post: op(['Website admin'], 'Restore default templates') },
   },
 };

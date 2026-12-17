@@ -12,7 +12,9 @@
     "start": "node src/server.js",
     "dev": "nodemon --watch src src/server.js",
     "seed": "node src/scripts/seed.js",
-    "test": "node --test --test-concurrency=1 tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "seed:website": "node src/scripts/seedWebsite.js",
+    "create-admin": "node src/scripts/createAdmin.js"
   },
   "dependencies": {
     "argon2": "^0.45.1",

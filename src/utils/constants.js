@@ -22,6 +22,7 @@ export const VISIT_STATUS = Object.freeze({
 });
 
 export const CONSULT_STATUS = Object.freeze({
+  SCHEDULED: 'SCHEDULED', // booked appointment, waiting for its time
   REQUESTED: 'REQUESTED', // ringing a doctor
   ACCEPTED: 'ACCEPTED', // doctor accepted, room open, waiting for media
   IN_CALL: 'IN_CALL', // media connected at least once
@@ -30,6 +31,16 @@ export const CONSULT_STATUS = Object.freeze({
   CANCELLED: 'CANCELLED', // nurse cancelled before connect
   EXPIRED: 'EXPIRED', // nobody answered in time
   FAILED: 'FAILED', // technical failure
+  NO_SHOW: 'NO_SHOW', // scheduled appointment nobody (or only one side) attended
+});
+export const CONSULT_MODE = Object.freeze({ ON_DEMAND: 'ON_DEMAND', SCHEDULED: 'SCHEDULED' });
+export const CONSULT_TYPE = Object.freeze({ VIDEO: 'VIDEO', AUDIO: 'AUDIO' });
+/** Dashboard tabs map onto statuses. */
+export const CONSULT_GROUPS = Object.freeze({
+  upcoming: ['SCHEDULED'],
+  ongoing: ['REQUESTED', 'ACCEPTED', 'IN_CALL'],
+  completed: ['COMPLETED'],
+  cancelled: ['CANCELLED', 'DECLINED', 'EXPIRED', 'FAILED', 'NO_SHOW'],
 });
 export const CONSULT_OPEN = [CONSULT_STATUS.REQUESTED, CONSULT_STATUS.ACCEPTED, CONSULT_STATUS.IN_CALL];
 

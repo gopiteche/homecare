@@ -83,7 +83,7 @@ async function issueTokens(req, res, user, device) {
 router.post(
   '/login',
   authLimiter,
-  validate({ body: z.object({ identifier: identifierSchema, password: z.string().min(1).max(128), device: deviceSchema, portal: z.enum(['mobile', 'admin']).optional() }) }),
+  validate({ body: z.object({ identifier: identifierSchema, password: z.string().min(1).max(128), device: deviceSchema, portal: z.enum(['mobile', 'admin', 'web']).optional() }) }),
   async (req, res) => {
     const { identifier, password, device, portal } = req.body;
     const user = await findByIdentifier(identifier).select('+passwordHash +failedLoginCount +lockUntil');

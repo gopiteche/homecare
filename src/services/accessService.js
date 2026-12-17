@@ -33,7 +33,7 @@ export async function resolvePatientAccess(user, patientId) {
       const c = await Consultation.exists({
         patientId,
         $or: [
-          { doctorId: uid, status: { $in: [CONSULT_STATUS.ACCEPTED, CONSULT_STATUS.IN_CALL, CONSULT_STATUS.COMPLETED] } },
+          { doctorId: uid, status: { $in: [CONSULT_STATUS.SCHEDULED, CONSULT_STATUS.ACCEPTED, CONSULT_STATUS.IN_CALL, CONSULT_STATUS.COMPLETED] } },
           { routing: { $elemMatch: { doctorId: uid, outcome: 'PENDING' } }, status: CONSULT_STATUS.REQUESTED },
         ],
       });
@@ -74,7 +74,7 @@ export async function accessiblePatientIds(user) {
       const assigned = await Patient.distinct('_id', { assignedDoctorId: user._id });
       const consulted = await Consultation.distinct('patientId', {
         doctorId: user._id,
-        status: { $in: [CONSULT_STATUS.ACCEPTED, CONSULT_STATUS.IN_CALL, CONSULT_STATUS.COMPLETED] },
+        status: { $in: [CONSULT_STATUS.SCHEDULED, CONSULT_STATUS.ACCEPTED, CONSULT_STATUS.IN_CALL, CONSULT_STATUS.COMPLETED] },
       });
       return [...new Map([...assigned, ...consulted].map((id) => [String(id), id])).values()];
     }

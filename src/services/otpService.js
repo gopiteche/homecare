@@ -2,19 +2,20 @@ import { env, isProd } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { Otp } from '../models/index.js';
 import { hmac, numericOtp, randomToken, timingSafeEqualStr } from '../utils/crypto.js';
+import { deliveryConfigured, sendOtp } from './messagingService.js';
 import { badRequest, tooMany } from '../utils/errors.js';
 
 /**
- * Delivery is pluggable. In development the code is logged (and optionally returned to
- * the client when EXPOSE_DEV_OTP=true, which is refused in staging/production).
- * Replace `deliver` with your SMS / email provider integration.
+ * Delivery goes through messagingService (Twilio / MSG91 / SendGrid / webhook).
+ * In development with no provider configured, the code is logged instead (and optionally
+ * returned to the client when EXPOSE_DEV_OTP=true, which is refused in staging/production).
  */
 async function deliver({ channel, target, code, purpose }) {
-  if (!isProd) {
+  if (!isProd && !deliveryConfigured(channel)) {
     logger.info({ channel, target, purpose, devCode: code }, 'OTP issued (dev delivery)');
     return;
   }
-  // TODO: integrate provider (e.g. SMS gateway / transactional email). Never log the code in prod.
+  await sendOtp({ channel, target, code, purpose });
   logger.info({ channel, purpose }, 'OTP dispatched');
 }
 
@@ -42,7 +43,12 @@ export async function issueOtp({ userId, target, channel, purpose, meta }) {
     expiresAt: new Date(Date.now() + env.OTP_TTL_SECONDS * 1000),
     meta,
   });
-  await deliver({ channel, target, code, purpose });
+  try {
+    await deliver({ channel, target, code, purpose });
+  } catch (e) {
+    await Otp.deleteOne({ challengeId }); // undelivered codes must not count against the cooldown
+    throw e;
+  }
   return { challengeId, expiresIn: env.OTP_TTL_SECONDS, devCode: env.EXPOSE_DEV_OTP && !isProd ? code : undefined };
 }
 

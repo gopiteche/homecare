@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import multer from 'multer';
 import { logger } from '../config/logger.js';
-import { isProd, isTest } from '../config/env.js';
+import { env, isProd, isTest } from '../config/env.js';
 import { AppError, badRequest } from '../utils/errors.js';
 
 export const requestId = (req, res, next) => {
@@ -35,10 +35,21 @@ export const paging = z.object({
   q: z.string().max(100).optional(),
 });
 
-const limiter = (windowMs, limit, message) =>
+/** True for server-side reads from the public website that carry the shared WEBSITE_SERVER_KEY. */
+export function isTrustedSiteRequest(req) {
+  const key = env.WEBSITE_SERVER_KEY;
+  const got = req.get('x-site-key');
+  if (!key || !got || req.method !== 'GET') return false;
+  const a = Buffer.from(got);
+  const b = Buffer.from(key);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const limiter = (windowMs, limit, message, skip) =>
   rateLimit({
     windowMs,
     limit: isTest ? 10_000 : limit,
+    skip,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     message: { error: { code: 'TOO_MANY_REQUESTS', message } },
@@ -48,7 +59,7 @@ export const authLimiter = limiter(15 * 60 * 1000, 20, 'Too many authentication 
 // Refresh tokens are 384-bit random values; this limit only stops abuse, not normal reloads.
 export const refreshLimiter = limiter(15 * 60 * 1000, 200, 'Too many session refreshes. Try again later.');
 export const otpLimiter = limiter(15 * 60 * 1000, 10, 'Too many verification attempts. Try again later.');
-export const apiLimiter = limiter(60 * 1000, 300, 'Too many requests');
+export const apiLimiter = limiter(60 * 1000, 300, 'Too many requests', isTrustedSiteRequest);
 
 export function notFoundHandler(req, _res, next) {
   next(new AppError(404, 'NOT_FOUND', `Route ${req.method} ${req.path} not found`));

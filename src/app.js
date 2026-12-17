@@ -19,6 +19,11 @@ import consultationRoutes from './routes/consultations.js';
 import fileRoutes, { publicFileRouter } from './routes/files.js';
 import { adminRouter, dashboardRouter, notificationsRouter } from './routes/admin.js';
 import nurseOperationsRoutes from './routes/nurseOperations.js';
+import publicRoutes from './routes/public.js';
+import websiteRequestRoutes from './routes/websiteRequests.js';
+import websiteContentRoutes from './routes/websiteContent.js';
+import websiteAdminRoutes from './routes/websiteAdmin.js';
+import { limitedAdminGuard } from './middleware/adminAccess.js';
 
 export function createApp() {
   const app = express();
@@ -42,8 +47,10 @@ export function createApp() {
   v1.use(apiLimiter);
   v1.use('/auth', authRoutes);
   v1.use('/', publicFileRouter);
+  v1.use('/', publicRoutes); // CareNest website: /public/site, /public/services, /public/requests
   // Everything below requires a valid access token
   v1.use(requireAuth);
+  v1.use(limitedAdminGuard); // website-only admin roles never reach clinical routes
   v1.use('/me', meRoutes);
   v1.use('/users', userRoutes);
   v1.use('/patients', patientRoutes);
@@ -53,6 +60,9 @@ export function createApp() {
   v1.use('/notifications', notificationsRouter);
   v1.use('/dashboard', dashboardRouter);
   v1.use('/', nurseOperationsRoutes);
+  v1.use('/admin/website-requests', websiteRequestRoutes);
+  v1.use('/admin/website-content', websiteContentRoutes);
+  v1.use('/admin/website', websiteAdminRoutes);
   v1.use('/admin', adminRouter);
   v1.use('/', fileRoutes);
   app.use('/api/v1', v1);

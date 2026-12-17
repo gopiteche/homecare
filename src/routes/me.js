@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { applyAvailability, availabilityBody } from '../services/availabilityService.js';
 import { User } from '../models/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { validate } from '../middleware/common.js';
@@ -57,21 +58,24 @@ router.put(
 router.put(
   '/availability',
   requireRole(ROLES.DOCTOR),
-  validate({
-    body: z.object({
-      acceptingConsultations: z.boolean(),
-      weekly: z
-        .array(z.object({ day: z.number().int().min(0).max(6), start: z.string().regex(/^\d{2}:\d{2}$/), end: z.string().regex(/^\d{2}:\d{2}$/) }))
-        .max(21)
-        .optional(),
-      note: z.string().max(200).optional(),
-    }),
-  }),
+  validate({ body: availabilityBody }),
   async (req, res) => {
-    req.user.availability = { ...(req.user.availability?.toObject?.() || {}), ...req.body, updatedAt: new Date() };
+    const out = await applyAvailability(req.user, req.body);
+    await audit(req, 'AVAILABILITY_UPDATE', 'User', req.user._id, req.body.acceptingConsultations !== undefined ? { acceptingConsultations: { to: req.body.acceptingConsultations } } : undefined, { weekly: req.body.weekly?.length, timeOff: req.body.timeOff?.length });
+    res.json({ ...out, online: isOnline(req.user._id) });
+  },
+);
+
+/** Doctor's public consultation profile (fee is set by the clinic). */
+router.put(
+  '/consult-profile',
+  requireRole(ROLES.DOCTOR),
+  validate({ body: z.object({ bio: z.string().max(600).optional(), languages: z.array(z.string().trim().min(1).max(40)).max(10).optional() }).strict() }),
+  async (req, res) => {
+    req.user.professional = { ...(req.user.professional?.toObject?.() || {}), ...req.body };
     await req.user.save();
-    await audit(req, 'AVAILABILITY_UPDATE', 'User', req.user._id, { acceptingConsultations: { to: req.body.acceptingConsultations } });
-    res.json({ availability: req.user.availability, online: isOnline(req.user._id) });
+    await audit(req, 'CONSULT_PROFILE_UPDATE', 'User', req.user._id);
+    res.json({ user: req.user.toSafeJSON() });
   },
 );
 

@@ -1,3 +1,8 @@
 node_modules/
 .env
 .env.*
+!.env.example
+uploads/
+*.zip
+*.log
+.DS_Store

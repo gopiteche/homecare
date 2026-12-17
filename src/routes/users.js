@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { applyAvailability, availabilityBody } from '../services/availabilityService.js';
 import { Assignment, User } from '../models/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { idParam, objectId, paging, validate } from '../middleware/common.js';
@@ -8,8 +9,16 @@ import { isDoctorBusy } from '../services/consultationService.js';
 import { isOnline } from '../services/realtime.js';
 import { revokeAllSessions } from '../services/tokenService.js';
 import { ACCOUNT_STATUS, ROLES, ROLE_LIST } from '../utils/constants.js';
-import { badRequest, notFound } from '../utils/errors.js';
+import { badRequest, forbidden, notFound } from '../utils/errors.js';
 import { hashPassword, passwordSchema } from './auth.js';
+import { adminRoleOf } from '../middleware/adminAccess.js';
+
+/** Only a Super Admin may change another administrator's account. */
+async function guardAdminTarget(req, targetId) {
+  const target = await User.findById(targetId).select('role');
+  if (target?.role === ROLES.ADMIN && String(target._id) !== String(req.user._id) && adminRoleOf(req.user) !== 'SUPER_ADMIN')
+    throw forbidden('Only a Super Admin can change administrator accounts');
+}
 
 const router = Router();
 
@@ -24,6 +33,8 @@ const professionalInput = z
     languages: z.array(z.string().max(40)).max(10).optional(),
     verificationStatus: z.enum(['UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED']).optional(),
     canPrescribe: z.boolean().optional(),
+    consultationFee: z.number().min(0).max(100000).optional(),
+    bio: z.string().max(600).optional(),
   })
   .optional();
 
@@ -101,6 +112,8 @@ router.post('/', requireRole(ROLES.ADMIN), validate({ body: userInput }), async 
   const { password, ...rest } = req.body;
   if (!rest.email && !rest.mobile) throw badRequest('Email or mobile is required');
   if (rest.professional?.canPrescribe && rest.role !== ROLES.DOCTOR) throw badRequest('Only doctors can prescribe');
+  if (rest.role === ROLES.ADMIN && adminRoleOf(req.user) !== 'SUPER_ADMIN') throw forbidden('Only a Super Admin can create administrator accounts');
+  if (rest.role === ROLES.ADMIN) rest.adminRole = 'ADMIN'; // Super Admin rights are granted explicitly under Admin team
   const user = await User.create({ ...rest, passwordHash: await hashPassword(password), createdBy: req.user._id });
   await audit(req, 'USER_CREATE', 'User', user._id, { role: { to: user.role }, email: { to: user.email } });
   res.status(201).json({ user: await adminView(user) });
@@ -117,6 +130,7 @@ router.patch(
   requireRole(ROLES.ADMIN),
   validate({ params: idParam, body: userInput.omit({ password: true, role: true, status: true }).partial().strict() }),
   async (req, res) => {
+    await guardAdminTarget(req, req.params.id);
     const user = await User.findById(req.params.id);
     if (!user) throw notFound('User not found');
     const before = user.toObject();
@@ -135,6 +149,15 @@ router.patch(
   },
 );
 
+/** Admin manages a doctor's weekly hours and time off. */
+router.put('/:id/availability', requireRole(ROLES.ADMIN), validate({ params: idParam, body: availabilityBody }), async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user || user.role !== ROLES.DOCTOR) throw notFound('Doctor not found');
+  const out = await applyAvailability(user, req.body);
+  await audit(req, 'AVAILABILITY_UPDATE', 'User', user._id, undefined, { by: 'admin', weekly: req.body.weekly?.length, timeOff: req.body.timeOff?.length });
+  res.json(out);
+});
+
 /** Activate / suspend / deactivate. Suspension and deactivation end every session immediately. */
 router.post(
   '/:id/status',
@@ -142,6 +165,7 @@ router.post(
   validate({ params: idParam, body: z.object({ status: z.enum(Object.values(ACCOUNT_STATUS)), reason: z.string().max(300).optional() }) }),
   async (req, res) => {
     if (String(req.user._id) === req.params.id) throw badRequest('You cannot change your own account status');
+    await guardAdminTarget(req, req.params.id);
     const user = await User.findById(req.params.id);
     if (!user) throw notFound('User not found');
     const from = user.status;
@@ -184,6 +208,7 @@ router.post(
 );
 
 router.post('/:id/reset-password', requireRole(ROLES.ADMIN), validate({ params: idParam, body: z.object({ newPassword: passwordSchema }) }), async (req, res) => {
+  await guardAdminTarget(req, req.params.id);
   const user = await User.findById(req.params.id);
   if (!user) throw notFound('User not found');
   user.passwordHash = await hashPassword(req.body.newPassword);

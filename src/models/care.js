@@ -20,9 +20,29 @@ const careServiceSchema = new Schema(
     taxPercent: { type: Number, default: 0 },
     requiresNurseSkill: [String],
     active: { type: Boolean, default: true },
+    // Public-website presentation (CareNest). Hidden from the website when website.show is false.
+    website: {
+      show: { type: Boolean, default: true },
+      slug: { type: String, lowercase: true, trim: true, match: /^[a-z0-9]+(?:-[a-z0-9]+)*$/ },
+      shortDescription: String,
+      longDescription: String,
+      imageId: { type: Schema.Types.ObjectId, ref: 'MediaAsset' },
+      imageAlt: String,
+      icon: String,
+      benefits: [String],
+      inclusions: [String],
+      exclusions: [String],
+      idealFor: [String],
+      cityIds: [{ type: Schema.Types.ObjectId, ref: 'City' }], // empty = every active city
+      order: { type: Number, default: 0 },
+      featured: { type: Boolean, default: false },
+      seoTitle: String,
+      seoDescription: String,
+    },
   },
   { timestamps: true },
 );
+careServiceSchema.index({ 'website.slug': 1 }, { unique: true, partialFilterExpression: { 'website.slug': { $type: 'string' } } });
 export const CareService = mongoose.model('CareService', careServiceSchema);
 
 const carePlanSchema = new Schema(

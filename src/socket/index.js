@@ -10,6 +10,7 @@ import {
   markCallConnected, recordReconnect,
 } from '../services/consultationService.js';
 import { markOffline, markOnline, setCallClosedHook, setIo } from '../services/realtime.js';
+import { openScheduledRoom, postMessage, startRecording, stopRecording } from '../services/bookingService.js';
 import { buildIceServers } from '../services/turnService.js';
 import { ACCOUNT_STATUS, CONSULT_STATUS, ROLES, URGENCY } from '../utils/constants.js';
 import { Session, User } from '../models/index.js';
@@ -17,7 +18,8 @@ import { Session, User } from '../models/index.js';
 /**
  * Call sessions (in-process). For horizontal scaling, use the Redis adapter and
  * sticky sessions, or move this map to Redis keyed by consultationId.
- *   consultationId -> { nurseId, doctorId, sockets: Map(userId -> socketId), negotiationId, graceTimers: Map(userId -> timeout) }
+ *   consultationId -> { callerId, doctorId, sockets: Map(userId -> socketId), negotiationId, graceTimers: Map(userId -> timeout), recording }
+ * callerId is the non-doctor side (nurse at the bedside, or the patient for a booked appointment); it always creates offers.
  */
 const calls = new Map();
 
@@ -50,7 +52,9 @@ const schemas = {
       usernameFragment: z.string().max(256).nullable().optional(),
     }),
   }),
-  media: z.object({ consultationId: oid, audio: z.boolean(), video: z.boolean() }),
+  media: z.object({ consultationId: oid, audio: z.boolean(), video: z.boolean(), screen: z.boolean().optional() }),
+  chat: z.object({ consultationId: oid, text: z.string().max(2000).optional(), fileId: oid.optional() }),
+  respond: z.object({ consultationId: oid, accept: z.boolean() }),
 };
 
 /** Wrap a handler: validate payload, run, reply via ack with {ok, ...} or {ok:false, error}. */
@@ -82,7 +86,7 @@ function allowEvent(socket) {
   return b.n <= 80;
 }
 
-const peerOf = (call, userId) => (String(call.nurseId) === String(userId) ? String(call.doctorId) : String(call.nurseId));
+const peerOf = (call, userId) => (String(call.callerId) === String(userId) ? String(call.doctorId) : String(call.callerId));
 
 export function initSocket(httpServer) {
   const io = new Server(httpServer, {
@@ -137,7 +141,7 @@ export function initSocket(httpServer) {
 
     // Rejoin any call this user was in (app restart / network switch)
     for (const [cid, call] of calls) {
-      if ((String(call.nurseId) === uid || String(call.doctorId) === uid) && call.graceTimers.has(uid)) {
+      if ((String(call.callerId) === uid || String(call.doctorId) === uid) && call.graceTimers.has(uid)) {
         socket.emit('call:resume-available', { consultationId: cid });
       }
     }
@@ -178,16 +182,19 @@ export function initSocket(httpServer) {
     /* ---------------- call room ---------------- */
 
     socket.on('call:join', handler(socket, schemas.byId, async ({ consultationId }) => {
-      const c = await getConsultationForUser(socket.data.user, consultationId);
-      const isNurse = c.nurseId.equals(user._id);
-      const isDoctor = c.doctorId?.equals(user._id);
-      if (!isNurse && !isDoctor) throw Object.assign(new Error('Not a participant'), { status: 403, code: 'FORBIDDEN' });
+      let c = await getConsultationForUser(socket.data.user, consultationId);
+      const callerId = c.offererId();
+      const isCaller = callerId === uid;
+      const isDoctor = Boolean(c.doctorId?.equals(user._id));
+      if (!isCaller && !isDoctor) throw Object.assign(new Error('Not a participant'), { status: 403, code: 'FORBIDDEN' });
+      // Booked appointment: the first participant to arrive inside the join window opens the room.
+      if (c.status === CONSULT_STATUS.SCHEDULED) c = await openScheduledRoom(c);
       if (![CONSULT_STATUS.ACCEPTED, CONSULT_STATUS.IN_CALL].includes(c.status)) {
         throw Object.assign(new Error(`Consultation is ${c.status.toLowerCase()}`), { status: 409, code: 'CALL_NOT_ACTIVE' });
       }
       let call = calls.get(consultationId);
       if (!call) {
-        call = { nurseId: String(c.nurseId), doctorId: String(c.doctorId), sockets: new Map(), negotiationId: 0, graceTimers: new Map(), connectedOnce: c.status === CONSULT_STATUS.IN_CALL };
+        call = { callerId, doctorId: String(c.doctorId), sockets: new Map(), negotiationId: 0, graceTimers: new Map(), connectedOnce: c.status === CONSULT_STATUS.IN_CALL, recording: null };
         calls.set(consultationId, call);
       }
       // Only one device per participant: the newest join wins.
@@ -209,10 +216,13 @@ export function initSocket(httpServer) {
       if (peerPresent) startNegotiation(io, consultationId, call, false);
       else io.to(`user:${peerOf(call, uid)}`).emit('call:peer-waiting', { consultationId });
       return {
-        role: isNurse ? 'nurse' : 'doctor',
-        isOfferer: isNurse, // the nurse always creates offers: avoids glare/duplicate offers
+        role: isDoctor ? 'doctor' : user.role === ROLES.NURSE ? 'nurse' : 'caller',
+        isOfferer: isCaller, // the caller always creates offers: avoids glare/duplicate offers
         peerPresent,
         audioOnly: c.audioOnly,
+        mode: c.mode,
+        scheduledEnd: c.scheduledEnd,
+        recording: call.recording ? { active: true, recordingId: call.recording.recordingId, by: call.recording.by } : null,
         ...buildIceServers(user._id),
       };
     }));
@@ -246,10 +256,56 @@ export function initSocket(httpServer) {
       startNegotiation(io, consultationId, call, true);
     }));
 
-    socket.on('call:media-state', handler(socket, schemas.media, async ({ consultationId, audio, video }) => {
+    socket.on('call:media-state', handler(socket, schemas.media, async ({ consultationId, audio, video, screen }) => {
       const call = memberCall(socket, consultationId);
       const peerSocket = call.sockets.get(peerOf(call, uid));
-      if (peerSocket) io.to(peerSocket).emit('call:media-state', { consultationId, audio, video });
+      if (peerSocket) io.to(peerSocket).emit('call:media-state', { consultationId, audio, video, screen: Boolean(screen) });
+    }));
+
+    /* ---------------- chat (participants; works before, during and after the call) ---------------- */
+
+    socket.on('chat:send', handler(socket, schemas.chat, async ({ consultationId, text, fileId }) => ({
+      message: await postMessage(socket.data.user, consultationId, { text, fileId }),
+    })));
+
+    /* ---------------- recording: only with the other participant's consent ---------------- */
+
+    socket.on('recording:request', handler(socket, schemas.byId, async ({ consultationId }) => {
+      const call = memberCall(socket, consultationId);
+      if (call.recording) throw Object.assign(new Error('Already recording'), { status: 409, code: 'ALREADY_RECORDING' });
+      const peerSocket = call.sockets.get(peerOf(call, uid));
+      if (!peerSocket) throw Object.assign(new Error('The other participant has not joined yet'), { status: 409, code: 'PEER_ABSENT' });
+      call.recordingRequest = { by: uid, at: Date.now() };
+      io.to(peerSocket).emit('recording:requested', { consultationId, by: uid, name: [user.name?.first, user.name?.last].filter(Boolean).join(' ') });
+      await audit(sockReq(socket), 'CONSULT_RECORDING_REQUEST', 'Consultation', consultationId);
+    }));
+
+    socket.on('recording:respond', handler(socket, schemas.respond, async ({ consultationId, accept }) => {
+      const call = memberCall(socket, consultationId);
+      const reqBy = call.recordingRequest?.by;
+      if (!reqBy || reqBy === uid) throw Object.assign(new Error('No recording request to answer'), { status: 409, code: 'NO_REQUEST' });
+      call.recordingRequest = null;
+      if (!accept) {
+        io.to(`consult:${consultationId}`).emit('recording:declined', { consultationId });
+        await audit(sockReq(socket), 'CONSULT_RECORDING_DECLINED', 'Consultation', consultationId);
+        return {};
+      }
+      const c = await getConsultationForUser(socket.data.user, consultationId);
+      const rec = await startRecording(c, reqBy, uid);
+      call.recording = { recordingId: String(rec._id), by: reqBy };
+      io.to(`consult:${consultationId}`).emit('recording:state', { consultationId, active: true, recordingId: String(rec._id), by: reqBy });
+      await audit(sockReq(socket), 'CONSULT_RECORDING_CONSENT', 'Consultation', consultationId, undefined, { recordingId: String(rec._id) });
+      return { recordingId: String(rec._id) };
+    }));
+
+    socket.on('recording:stop', handler(socket, schemas.byId, async ({ consultationId }) => {
+      const call = memberCall(socket, consultationId);
+      if (!call.recording) return {};
+      const { recordingId, by } = call.recording;
+      call.recording = null;
+      await stopRecording(consultationId);
+      io.to(`consult:${consultationId}`).emit('recording:state', { consultationId, active: false, recordingId, by });
+      return { recordingId };
     }));
 
     socket.on('call:end', handler(socket, schemas.byId, async ({ consultationId, reason }) => {
@@ -315,7 +371,7 @@ function startNegotiation(io, consultationId, call, iceRestart) {
   io.to(`consult:${consultationId}`).emit('call:ready', {
     consultationId,
     negotiationId: call.negotiationId,
-    offererId: call.nurseId,
+    offererId: call.callerId,
     iceRestart,
   });
 }
@@ -324,8 +380,8 @@ function relaySdp(io, socket, { consultationId, negotiationId, description }, ki
   const call = memberCall(socket, consultationId);
   const uid = String(socket.data.user._id);
   if (description.type !== kind) throw Object.assign(new Error('Description type mismatch'), { status: 400, code: 'BAD_REQUEST' });
-  // Only the nurse offers, only the doctor answers — prevents glare and duplicate offers.
-  if (kind === 'offer' && uid !== call.nurseId) throw Object.assign(new Error('Only the caller may send offers'), { status: 403, code: 'FORBIDDEN' });
+  // Only the caller offers, only the doctor answers — prevents glare and duplicate offers.
+  if (kind === 'offer' && uid !== call.callerId) throw Object.assign(new Error('Only the caller may send offers'), { status: 403, code: 'FORBIDDEN' });
   if (kind === 'answer' && uid !== call.doctorId) throw Object.assign(new Error('Only the callee may answer'), { status: 403, code: 'FORBIDDEN' });
   if (negotiationId !== call.negotiationId) return { dropped: 'STALE_NEGOTIATION' };
   const peerSocket = call.sockets.get(peerOf(call, uid));
@@ -337,6 +393,7 @@ function relaySdp(io, socket, { consultationId, negotiationId, description }, ki
 function cleanupCall(io, consultationId) {
   const call = calls.get(consultationId);
   if (!call) return;
+  if (call.recording) stopRecording(consultationId).catch(() => {});
   for (const t of call.graceTimers.values()) clearTimeout(t);
   io.in(`consult:${consultationId}`).socketsLeave(`consult:${consultationId}`);
   calls.delete(consultationId);

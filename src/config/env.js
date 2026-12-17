@@ -17,7 +17,15 @@ const schema = z.object({
   PORT: z.coerce.number().default(4000),
   MONGODB_URI: z.string().default('mongodb://127.0.0.1:27017/homecare_dev'),
   CORS_ORIGINS: z.string().default('http://localhost:5173'),
-  TRUST_PROXY: z.coerce.number().default(0),
+  // Express "trust proxy": a hop count (e.g. 1) or a comma-separated list of trusted
+  // proxy addresses/subnets (e.g. "loopback, linklocal, uniquelocal" behind Docker proxies).
+  // Shared secret the website's server sends as "x-site-key" so its server-side page reads are not
+  // counted against the per-IP API rate limit (all visitors share the website server's IP).
+  WEBSITE_SERVER_KEY: z.string().min(24).optional().or(z.literal('').transform(() => undefined)),
+  TRUST_PROXY: z
+    .string()
+    .default('0')
+    .transform((v) => (/^\s*\d+\s*$/.test(v) ? Number(v) : v.split(',').map((s) => s.trim()).filter(Boolean))),
 
   JWT_ACCESS_SECRET: z.string().min(32).default('dev-only-access-secret-change-me-0123456789'),
   JWT_ACCESS_TTL: z.string().default('15m'),
@@ -46,6 +54,35 @@ const schema = z.object({
 
   UPLOAD_DIR: z.string().default('./uploads'),
   UPLOAD_MAX_MB: z.coerce.number().default(15),
+  RECORDING_MAX_MB: z.coerce.number().default(150),
+  CLINIC_TIMEZONE: z.string().default('Asia/Kolkata'), // appointment slots and reminders use this zone
+  // 32-byte key, base64 (openssl rand -base64 32). Uploaded files are AES-256-GCM encrypted with it.
+  FILE_ENCRYPTION_KEY: z.string().default(''),
+
+  // One-time code delivery. SMS: none | twilio | msg91 | webhook.  Email: none | sendgrid | webhook.
+  OTP_SMS_PROVIDER: z.enum(['none', 'twilio', 'msg91', 'webhook']).default('none'),
+  OTP_EMAIL_PROVIDER: z.enum(['none', 'sendgrid', 'webhook']).default('none'),
+  TWILIO_ACCOUNT_SID: z.string().default(''),
+  TWILIO_AUTH_TOKEN: z.string().default(''),
+  TWILIO_FROM: z.string().default(''),
+  MSG91_AUTH_KEY: z.string().default(''),
+  MSG91_TEMPLATE_ID: z.string().default(''),
+  SENDGRID_API_KEY: z.string().default(''),
+  OTP_EMAIL_FROM: z.string().default(''),
+  OTP_WEBHOOK_URL: z.string().default(''),
+  OTP_WEBHOOK_SECRET: z.string().default(''),
+
+  // Public website (CareNest) customer messages. SMS: none | twilio | webhook. Email: none | sendgrid | webhook.
+  // WhatsApp: none | webhook (deliver through your WhatsApp Business provider). Texts never include medical details.
+  WEBSITE_SMS_PROVIDER: z.enum(['none', 'twilio', 'webhook']).default('none'),
+  WEBSITE_EMAIL_PROVIDER: z.enum(['none', 'sendgrid', 'webhook']).default('none'),
+  WEBSITE_WHATSAPP_PROVIDER: z.enum(['none', 'webhook']).default('none'),
+  WEBSITE_EMAIL_FROM: z.string().default(''),
+  MESSAGE_WEBHOOK_URL: z.string().default(''),
+  MESSAGE_WEBHOOK_SECRET: z.string().default(''),
+  PUBLIC_SITE_URL: z.string().default('http://localhost:3000'),
+  ADMIN_PORTAL_URL: z.string().default('http://localhost:5173'),
+  PUBLIC_MEDIA_MAX_MB: z.coerce.number().default(3),
 
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().default(''),
   LOG_LEVEL: z.string().default('info'),
@@ -69,9 +106,14 @@ if (isProd) {
   if (!env.TURN_URLS) problems.push('TURN_URLS (a TURN server is required outside development)');
   if (!env.TURN_STATIC_AUTH_SECRET) problems.push('TURN_STATIC_AUTH_SECRET');
   if (env.EXPOSE_DEV_OTP) problems.push('EXPOSE_DEV_OTP must be false');
+  if (!env.FILE_ENCRYPTION_KEY) problems.push('FILE_ENCRYPTION_KEY');
+  if (env.OTP_SMS_PROVIDER === 'none' && env.OTP_EMAIL_PROVIDER === 'none') problems.push('OTP_SMS_PROVIDER or OTP_EMAIL_PROVIDER (codes cannot be delivered)');
   if (problems.length) {
     console.error(`Refusing to start in ${env.NODE_ENV}: fix ${problems.join(', ')}`);
     process.exit(1);
+  }
+  if (!env.WEBSITE_SERVER_KEY) {
+    console.warn('WEBSITE_SERVER_KEY is not set: the public website\'s page reads will share one per-IP rate limit and may be throttled under load (see docs/website/DEPLOYMENT.md).');
   }
 }
 

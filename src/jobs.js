@@ -1,5 +1,6 @@
 import { logger } from './config/logger.js';
 import { sweepExpiredRings } from './services/consultationService.js';
+import { backfillWhen, markNoShows, sendReminders } from './services/bookingService.js';
 import { markMissedVisits } from './routes/visits.js';
 import { Consultation } from './models/index.js';
 import { CONSULT_STATUS } from './utils/constants.js';
@@ -17,6 +18,9 @@ export function startJobs() {
   };
 
   every(15_000, 'ring-sweeper', sweepExpiredRings);
+  every(60_000, 'consult-reminders', sendReminders);
+  every(5 * 60_000, 'consult-no-shows', markNoShows);
+  backfillWhen().catch((err) => logger.error({ err }, 'when backfill failed'));
   every(10 * 60_000, 'missed-visits', async () => {
     const r = await markMissedVisits();
     if (r.modifiedCount) logger.info({ count: r.modifiedCount }, 'Visits marked missed');
@@ -24,7 +28,7 @@ export function startJobs() {
   // Accepted calls that never connected (both apps died) are closed after 10 minutes.
   every(60_000, 'stale-accepted', async () => {
     const r = await Consultation.updateMany(
-      { status: CONSULT_STATUS.ACCEPTED, acceptedAt: { $lt: new Date(Date.now() - 10 * 60_000) } },
+      { status: CONSULT_STATUS.ACCEPTED, mode: { $ne: 'SCHEDULED' }, acceptedAt: { $lt: new Date(Date.now() - 10 * 60_000) } },
       { status: CONSULT_STATUS.FAILED, failureReason: 'NEVER_CONNECTED', endedAt: new Date(), durationSeconds: 0 },
     );
     if (r.modifiedCount) logger.warn({ count: r.modifiedCount }, 'Stale accepted consultations closed');

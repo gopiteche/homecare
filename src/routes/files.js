@@ -6,16 +6,19 @@ import multer from 'multer';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { FileObject, User } from '../models/index.js';
+import { Consultation, ConsultMessage, FileObject, User } from '../models/index.js';
 import { idParam, objectId, validate } from '../middleware/common.js';
 import { isClinical, isPatientSide, requirePatientSidePermission, resolvePatientAccess } from '../services/accessService.js';
 import { audit } from '../services/auditService.js';
 import { ROLES } from '../utils/constants.js';
+import { emitToUser } from '../services/realtime.js';
 import { badRequest, forbidden, notFound } from '../utils/errors.js';
 
 /**
- * Local-disk storage for development. In production swap `storeFile`/`openFile` for an
- * encrypted object store (e.g. S3 with SSE-KMS) and serve via short-lived signed URLs.
+ * Files are stored on local disk, encrypted with AES-256-GCM (FILE_ENCRYPTION_KEY).
+ * Layout: "HCE1" | 12-byte IV | 16-byte auth tag | ciphertext. Files written before
+ * encryption was introduced (no "HCE1" header) are still served as-is.
+ * To move to object storage, replace writeBlob/readBlob; encryption stays the same.
  */
 const UPLOAD_ROOT = path.resolve(env.UPLOAD_DIR);
 fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
@@ -42,15 +45,80 @@ function sniff(buf) {
   return null;
 }
 
+const MAGIC = Buffer.from('HCE1');
+// Development falls back to a key derived from the JWT secret; staging/production refuse to start without FILE_ENCRYPTION_KEY.
+const FILE_KEY = env.FILE_ENCRYPTION_KEY
+  ? Buffer.from(env.FILE_ENCRYPTION_KEY, 'base64')
+  : crypto.createHash('sha256').update(`file-key:${env.JWT_ACCESS_SECRET}`).digest();
+if (FILE_KEY.length !== 32) throw new Error('FILE_ENCRYPTION_KEY must be 32 bytes, base64 encoded');
+
+export function encryptBlob(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', FILE_KEY, iv);
+  const body = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return Buffer.concat([MAGIC, iv, cipher.getAuthTag(), body]);
+}
+
+export function decryptBlob(stored) {
+  if (!stored.subarray(0, 4).equals(MAGIC)) return stored; // legacy plaintext file
+  const decipher = crypto.createDecipheriv('aes-256-gcm', FILE_KEY, stored.subarray(4, 16));
+  decipher.setAuthTag(stored.subarray(16, 32));
+  return Buffer.concat([decipher.update(stored.subarray(32)), decipher.final()]);
+}
+
 async function storeFile(buffer, mime) {
-  const key = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}${ALLOWED.get(mime)}`;
+  const key = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}${ALLOWED.get(mime)}.enc`;
   const full = path.join(UPLOAD_ROOT, key);
   await fs.promises.mkdir(path.dirname(full), { recursive: true });
-  await fs.promises.writeFile(full, buffer, { mode: 0o600 });
+  await fs.promises.writeFile(full, encryptBlob(buffer), { mode: 0o600 });
   return key;
 }
 
+const RECORDING_TYPES = new Map([['video/webm', '.webm'], ['audio/webm', '.webm'], ['video/mp4', '.mp4']]);
+const recordingUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: env.RECORDING_MAX_MB * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => (RECORDING_TYPES.has(file.mimetype.split(';')[0]) ? cb(null, true) : cb(badRequest('Recordings must be WebM or MP4'))),
+});
+/** WebM (EBML header) or MP4 (ftyp box) — checked from content, not the client's type. */
+const isRecording = (buf) => buf.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) || buf.subarray(4, 8).toString() === 'ftyp';
+
 const router = Router();
+
+/**
+ * Upload a consultation recording made in the browser. Only participants may upload, and only
+ * against a recording that both participants consented to during the call.
+ */
+router.post('/consultations/:id/recordings/:recordingId', recordingUpload.single('file'), validate({ params: z.object({ id: objectId, recordingId: objectId }) }), async (req, res) => {
+  if (!req.file) throw badRequest('file is required');
+  const c = await Consultation.findById(req.params.id);
+  if (!c) throw notFound('Consultation not found');
+  if (!c.participantIds().includes(String(req.user._id))) throw forbidden('Only participants can upload a recording');
+  const rec = c.recordings.id(req.params.recordingId);
+  if (!rec || !rec.consentedBy) throw forbidden('No consented recording found');
+  if (rec.fileId) throw badRequest('This recording was already uploaded');
+  if (!isRecording(req.file.buffer)) throw badRequest('File content is not a recording');
+  const mime = req.file.mimetype.split(';')[0];
+  const key = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}${RECORDING_TYPES.get(mime)}.enc`;
+  const full = path.join(UPLOAD_ROOT, key);
+  await fs.promises.mkdir(path.dirname(full), { recursive: true });
+  await fs.promises.writeFile(full, encryptBlob(req.file.buffer), { mode: 0o600 });
+  const doc = await FileObject.create({
+    ownerType: 'PATIENT', patientId: c.patientId, consultationId: c._id, category: 'CONSULT_RECORDING',
+    title: `Recording ${c.consultationNo} ${new Date(rec.startedAt).toISOString().slice(0, 16).replace('T', ' ')}`,
+    storageKey: key, mimeType: mime, sizeBytes: req.file.size,
+    sha256: crypto.createHash('sha256').update(req.file.buffer).digest('hex'),
+    consentConfirmed: true, visibility: 'CLINICAL_TEAM', uploadedBy: req.user._id,
+  });
+  rec.fileId = doc._id;
+  await c.save();
+  const m = await ConsultMessage.create({ consultationId: c._id, kind: 'SYSTEM', text: `Recording saved to the clinical record (${Math.round(req.file.size / 1024)} KB).` });
+  for (const uid of new Set(c.participantIds())) emitToUser(uid, 'chat:message', { consultationId: String(c._id), message: m.toObject() });
+  await audit(req, 'CONSULT_RECORDING_UPLOAD', 'FileObject', doc._id, undefined, { consultationId: String(c._id), sizeBytes: req.file.size });
+  const out = doc.toObject();
+  delete out.storageKey;
+  res.status(201).json({ file: out });
+});
 
 router.post(
   '/patients/:id/files',
@@ -145,22 +213,28 @@ async function authorizeFileAccess(user, fileId) {
   return doc;
 }
 
-function streamFile(res, doc) {
+async function streamFile(res, doc) {
   const full = path.join(UPLOAD_ROOT, doc.storageKey);
   if (!full.startsWith(UPLOAD_ROOT) || !fs.existsSync(full)) throw notFound('File content missing');
+  let content;
+  try {
+    content = decryptBlob(await fs.promises.readFile(full));
+  } catch {
+    throw notFound('File content could not be read');
+  }
   res.set({
     'Content-Type': doc.mimeType,
     'Content-Disposition': `inline; filename="${encodeURIComponent(doc.title || 'document')}"`,
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
   });
-  fs.createReadStream(full).pipe(res);
+  res.send(content);
 }
 
 router.get('/files/:id', validate({ params: idParam }), async (req, res) => {
   const doc = await authorizeFileAccess(req.user, req.params.id);
   await audit(req, 'FILE_DOWNLOAD', 'FileObject', doc._id);
-  streamFile(res, doc);
+  await streamFile(res, doc);
 });
 
 /**
@@ -189,5 +263,5 @@ publicFileRouter.get('/files/download/:token', async (req, res) => {
   const doc = await FileObject.findOne({ _id: claims.fid, deletedAt: null }).select('+storageKey');
   if (!doc) throw notFound('File not found');
   await audit({ ip: req.ip, id: req.id, get: (h) => req.get(h), user: { _id: claims.sub } }, 'FILE_DOWNLOAD', 'FileObject', doc._id, undefined, { via: 'signed-link' });
-  streamFile(res, doc);
+  await streamFile(res, doc);
 });

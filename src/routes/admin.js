@@ -3,6 +3,7 @@ import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import {
   AuditLog, Assignment, CaregiverLink, CareService, Consultation, Invoice, LeaveRequest, Notification, Patient, Setting, User, Visit, nextSequence,
+  WebsiteRequest,
 } from '../models/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { idParam, objectId, validate } from '../middleware/common.js';
@@ -81,6 +82,7 @@ dashboardRouter.get('/', async (req, res) => {
         Invoice.countDocuments({ status: { $in: ['ISSUED', 'PARTIALLY_PAID'] }, dueDate: { $lt: new Date() } }),
       ]);
       const unassigned = await Patient.countDocuments({ status: 'ACTIVE', _id: { $nin: await Assignment.distinct('patientId', { active: true }) } });
+      const websiteRequestsNew = await WebsiteRequest.countDocuments({ status: { $in: ['NEW', 'PENDING_REVIEW'] } });
       return res.json({
         counts: {
           activeNurses: nurses.length,
@@ -93,6 +95,7 @@ dashboardRouter.get('/', async (req, res) => {
           visitsToday,
           pendingVerification,
           overdueInvoices,
+          websiteRequestsNew,
         },
         visitsTodayByStatus: Object.fromEntries(byStatus.map((s) => [s._id, s.n])),
         openConsultations: openConsults,
@@ -435,6 +438,22 @@ const SETTINGS_SCHEMA = z.object({
   currency: z.string().length(3).optional(),
   missedVisitGraceHours: z.number().min(0).max(24).optional(),
   requireOtpForStaff: z.boolean().optional(),
+  // Public website (CareNest) contact details and service areas, served by GET /public/site
+  website: z
+    .object({
+      phone: z.string().max(20).optional(),
+      whatsapp: z.string().max(20).optional(),
+      email: z.string().max(120).optional(),
+      address: z.string().max(300).optional(),
+      hours: z.string().max(120).optional(),
+      cities: z.array(z.string().trim().min(2).max(60)).max(30).optional(),
+      emergencyNote: z.string().max(300).optional(),
+      // Social profiles shown in the website footer (https links only)
+      social: z
+        .object(Object.fromEntries(['facebook', 'instagram', 'youtube', 'linkedin', 'x'].map((k) => [k, z.union([z.literal(''), z.string().trim().max(200).regex(/^https:\/\/[^\s<>"']+$/, 'Use an https:// link')]).optional()])))
+        .optional(),
+    })
+    .optional(),
 });
 
 adminRouter.get('/settings', async (_req, res) => {

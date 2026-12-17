@@ -27,6 +27,8 @@ const professionalSchema = new Schema(
     verificationStatus: { type: String, enum: ['UNVERIFIED', 'PENDING', 'VERIFIED', 'REJECTED'], default: 'UNVERIFIED' },
     documents: [documentRefSchema],
     canPrescribe: { type: Boolean, default: false }, // doctors only, set by admin after verification
+    consultationFee: Number, // doctors: fee for a booked video consultation (INR)
+    bio: String, // short profile shown on the booking screen
   },
   { _id: false },
 );
@@ -35,6 +37,7 @@ const availabilitySchema = new Schema(
   {
     acceptingConsultations: { type: Boolean, default: false },
     weekly: [{ day: { type: Number, min: 0, max: 6 }, start: String, end: String }], // "09:00"
+    timeOff: [{ from: Date, to: Date, reason: String }], // leave / conference: no bookable slots
     note: String,
     updatedAt: Date,
   },
@@ -56,6 +59,27 @@ const userSchema = new Schema(
     employeeId: String,
     professional: professionalSchema,
     availability: availabilitySchema,
+    // Public website profile (nurses). Published only when show && approved; never exposes
+    // contact details, registration numbers, documents or patient information.
+    publicProfile: {
+      show: { type: Boolean, default: false },
+      approved: { type: Boolean, default: false },
+      displayName: String, // e.g. "Priya S."
+      headline: String,
+      bio: String,
+      qualification: String, // ANM | GNM | BSC_NURSING | ICU_TRAINED_NURSE | CAREGIVER | PHYSIOTHERAPIST
+      experienceYears: Number,
+      languages: [String],
+      skills: [String],
+      cityIds: [{ type: Schema.Types.ObjectId, ref: 'City' }],
+      serviceIds: [{ type: Schema.Types.ObjectId, ref: 'CareService' }],
+      photoId: { type: Schema.Types.ObjectId, ref: 'MediaAsset' },
+      availability: { type: String, enum: ['AVAILABLE', 'LIMITED', 'UNAVAILABLE'], default: 'AVAILABLE' },
+      approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      approvedAt: Date,
+    },
+    // Admin sub-role; unset on an ADMIN account means Super Admin (existing admins keep full access)
+    adminRole: { type: String, enum: ['SUPER_ADMIN', 'ADMIN', 'BOOKING_COORDINATOR', 'NURSE_MANAGER', 'CONTENT_MANAGER'] },
     mfaEnabled: { type: Boolean, default: false },
     emailVerified: { type: Boolean, default: false },
     mobileVerified: { type: Boolean, default: false },

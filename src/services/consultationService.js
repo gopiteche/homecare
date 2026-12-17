@@ -1,7 +1,7 @@
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { Consultation, DoctorAdvice, Patient, User, Visit, nextSequence } from '../models/index.js';
-import { ACCOUNT_STATUS, ADVICE_STATUS, CONSULT_OPEN, CONSULT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
+import { ACCOUNT_STATUS, ADVICE_STATUS, CONSULT_MODE, CONSULT_OPEN, CONSULT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { randomToken, sha256 } from '../utils/crypto.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 import { resolvePatientAccess } from './accessService.js';
@@ -234,6 +234,7 @@ export async function createConsultation(nurse, input) {
       consultationNo: await nextSequence('consultation', 'CN-'),
       patientId: patient._id,
       nurseId: nurse._id,
+      callerId: nurse._id,
       visitId: input.visitId,
       requestedDoctorId: doctor?._id,
       parentConsultationId: input.parentConsultationId,
@@ -325,9 +326,19 @@ export async function markCallConnected(consultId) {
 export async function endCall(user, consultId, { reason = 'ENDED', failed = false } = {}) {
   const c = await Consultation.findById(consultId).select('+roomId');
   if (!c) throw notFound('Consultation not found');
-  const isParticipant = c.nurseId.equals(user._id) || c.doctorId?.equals(user._id);
+  const isParticipant = c.participantIds().includes(String(user._id));
   if (!isParticipant && user.role !== ROLES.ADMIN) throw forbidden();
   if (!CONSULT_OPEN.includes(c.status)) return publicView(c); // idempotent
+
+  // A booked appointment whose call never connected goes back to waiting, so people can rejoin
+  // within the window (the no-show job closes it afterwards).
+  if (c.mode === CONSULT_MODE.SCHEDULED && c.status === S.ACCEPTED && !c.startedAt) {
+    const reopened = await Consultation.findOneAndUpdate({ _id: c._id, status: S.ACCEPTED }, { status: S.SCHEDULED, $unset: { acceptedAt: 1 } }, { returnDocument: 'after' });
+    getIo()?.to(`consult:${c._id}`).emit('call:end', { consultationId: String(c._id), reason, status: S.SCHEDULED, endedBy: String(user._id) });
+    callClosed(c._id);
+    if (reopened) broadcastAdmin(reopened);
+    return publicView(reopened || c);
+  }
 
   const now = new Date();
   let status;
@@ -369,11 +380,12 @@ export async function getConsultationForUser(user, consultId, { withRoom = false
   const c = await q;
   if (!c) throw notFound('Consultation not found');
   const uid = user._id;
-  const allowed =
+  let allowed =
     user.role === ROLES.ADMIN ||
-    c.nurseId.equals(uid) ||
-    c.doctorId?.equals(uid) ||
+    c.participantIds().includes(String(uid)) ||
     (user.role === ROLES.DOCTOR && c.routing.some((r) => r.doctorId?.equals(uid)));
+  // The patient (or family with access) can see their own consultations.
+  if (!allowed && user.role === ROLES.PATIENT) allowed = Boolean(await resolvePatientAccess(user, c.patientId).catch(() => null));
   if (!allowed) throw forbidden('You are not a participant in this consultation');
   return c;
 }
@@ -419,8 +431,9 @@ export async function signAdvice(doctor, consultId) {
   advice.signedAt = new Date();
   advice.signatureHash = sha256(`${canonical(advice.content.toObject())}|${doctor._id}|${advice.signedAt.toISOString()}|v${advice.version}`);
   await advice.save();
-  emitToUser(c.nurseId, 'advice:ready', { consultationId: String(c._id), adviceId: String(advice._id) });
-  notify(c.nurseId, {
+  // Booked consultations without a nurse: the patient is told once the doctor releases a summary.
+  if (c.nurseId) emitToUser(c.nurseId, 'advice:ready', { consultationId: String(c._id), adviceId: String(advice._id) });
+  if (c.nurseId) notify(c.nurseId, {
     type: 'ADVICE_READY',
     title: 'Doctor advice available',
     body: 'Advice for your consultation has been signed. Please review and acknowledge.',
@@ -455,14 +468,14 @@ export async function amendAdvice(doctor, consultId, { content, reason }) {
   advice.acknowledgement = undefined; // nurse must acknowledge the amended version
   advice.patientSummaryApproved = false;
   await advice.save();
-  emitToUser(c.nurseId, 'advice:ready', { consultationId: String(c._id), adviceId: String(advice._id), amended: true });
-  notify(c.nurseId, { type: 'ADVICE_AMENDED', title: 'Doctor advice amended', body: 'Please review the amended advice.', data: { consultationId: String(c._id) } }).catch(() => {});
+  if (c.nurseId) emitToUser(c.nurseId, 'advice:ready', { consultationId: String(c._id), adviceId: String(advice._id), amended: true });
+  if (c.nurseId) notify(c.nurseId, { type: 'ADVICE_AMENDED', title: 'Doctor advice amended', body: 'Please review the amended advice.', data: { consultationId: String(c._id) } }).catch(() => {});
   return advice;
 }
 
 export async function acknowledgeAdvice(nurse, consultId, nurseActions) {
   const c = await getConsultationForUser(nurse, consultId);
-  if (!c.nurseId.equals(nurse._id)) throw forbidden('Only the requesting nurse can acknowledge');
+  if (!c.nurseId?.equals(nurse._id)) throw forbidden('Only the attending nurse can acknowledge');
   const advice = await DoctorAdvice.findOne({ consultationId: c._id });
   if (!advice || advice.status === ADVICE_STATUS.DRAFT) throw badRequest('Advice has not been signed yet');
   advice.acknowledgement = { by: nurse._id, at: new Date(), nurseActions };

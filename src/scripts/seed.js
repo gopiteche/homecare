@@ -34,13 +34,13 @@ export async function seed({ reset = true, password = process.env.SEED_PASSWORD 
   });
   const doctor1 = await mk({
     role: ROLES.DOCTOR, email: 'doctor1@homecare.test', mobile: '+919000000021', name: { first: 'Dr. Karthik', last: 'Subramanian' }, employeeId: 'DOC-001',
-    professional: { registrationNumber: 'TNMC-98765', registrationCouncil: 'Tamil Nadu Medical Council', qualifications: [{ title: 'MBBS' }, { title: 'MD (Internal Medicine)' }], specializations: ['Internal Medicine', 'Geriatrics'], verificationStatus: 'VERIFIED', canPrescribe: true, languages: ['Tamil', 'English'] },
+    professional: { registrationNumber: 'TNMC-98765', registrationCouncil: 'Tamil Nadu Medical Council', qualifications: [{ title: 'MBBS' }, { title: 'MD (Internal Medicine)' }], specializations: ['Internal Medicine', 'Geriatrics'], verificationStatus: 'VERIFIED', canPrescribe: true, languages: ['Tamil', 'English'], yearsOfExperience: 14, consultationFee: 600, bio: 'Physician for older adults with diabetes, heart and chronic conditions. Focus on safe care at home.' },
     availability: { acceptingConsultations: true, weekly: [1, 2, 3, 4, 5].map((day) => ({ day, start: '09:00', end: '18:00' })) },
   });
   const doctor2 = await mk({
     role: ROLES.DOCTOR, email: 'doctor2@homecare.test', mobile: '+919000000022', name: { first: 'Dr. Meera', last: 'Iyer' }, employeeId: 'DOC-002',
-    professional: { registrationNumber: 'TNMC-45678', registrationCouncil: 'Tamil Nadu Medical Council', qualifications: [{ title: 'MBBS' }], specializations: ['Family Medicine'], verificationStatus: 'VERIFIED', canPrescribe: false },
-    availability: { acceptingConsultations: true },
+    professional: { registrationNumber: 'TNMC-45678', registrationCouncil: 'Tamil Nadu Medical Council', qualifications: [{ title: 'MBBS' }, { title: 'DNB (Family Medicine)' }], specializations: ['Family Medicine'], verificationStatus: 'VERIFIED', canPrescribe: false, languages: ['English', 'Hindi', 'Malayalam'], yearsOfExperience: 8, consultationFee: 400, bio: 'Family physician for everyday health questions, follow-ups and wellness reviews.' },
+    availability: { acceptingConsultations: true, weekly: [1, 2, 3, 4, 5, 6].map((day) => ({ day, start: '10:00', end: '16:00' })) },
   });
   const patientUser = await mk({ role: ROLES.PATIENT, email: 'patient1@homecare.test', mobile: '+919000000031', name: { first: 'Lakshmi', last: 'Narayanan' } });
   const caregiver = await mk({ role: ROLES.PATIENT, email: 'family1@homecare.test', mobile: '+919000000032', name: { first: 'Ravi', last: 'Narayanan' } });
