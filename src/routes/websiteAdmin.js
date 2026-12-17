@@ -140,6 +140,8 @@ const localityBody = z.object({
   serviceIds: ids.optional(),
   note: optStr(300),
   order: z.number().int().min(0).max(1000).optional(),
+  // India's bounding box; null clears the map position
+  geo: z.object({ lat: z.number().min(6).max(37), lng: z.number().min(68).max(98) }).nullable().optional(),
 });
 crud('/localities', Locality, {
   perm: 'locations',

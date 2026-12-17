@@ -4,17 +4,26 @@
  * WEBSITE_CONTENT_DEFAULTS until an admin saves it.
  *
  * Admin: GET/PUT /api/v1/admin/website-content, POST …/reset     Public: GET /api/v1/public/content
+ *
+ * Tamil: the same endpoints with ?locale=ta read and write a second document ("websiteContent.ta") for
+ * the sections in TA_SECTIONS. Each Tamil section falls back to the built-in Tamil default while the
+ * English section is still the default, and otherwise to the admin's English text.
  */
 import { Router } from 'express';
 import { z } from 'zod';
 import { Setting } from '../models/index.js';
 import { WEBSITE_CONTENT_DEFAULTS } from '../content/websiteDefaults.js';
+import { TA_SECTIONS, WEBSITE_CONTENT_DEFAULTS_TA } from '../content/websiteDefaults.ta.js';
 import { requirePermission } from '../middleware/adminAccess.js';
 import { objectId, validate } from '../middleware/common.js';
+import { badRequest } from '../utils/errors.js';
 import { audit } from '../services/auditService.js';
 import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_VARIABLES, messageTemplates } from '../services/websiteNotifications.js';
 
 const KEY = 'websiteContent';
+const KEY_TA = 'websiteContent.ta';
+const keyFor = (locale) => (locale === 'ta' ? KEY_TA : KEY);
+export const localeQuery = z.object({ locale: z.enum(['en', 'ta']).default('en') });
 export const SECTIONS = ['hero', 'announcement', 'stats', 'why', 'steps', 'finalCta', 'footer', 'faqs', 'about', 'privacy', 'terms'];
 
 // Plain text only. Control characters are stripped; the website never renders it as HTML.
@@ -58,8 +67,47 @@ export const contentSchema = z
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'Nothing to save');
 
+/**
+ * Tamil content: saved Tamil sections, else the Tamil default while the English section is untouched,
+ * else the admin's English text (listed in `fallback`). The hero image is shared with English.
+ */
+async function tamilContent(en) {
+  const row = await Setting.findOne({ key: KEY_TA }).populate('updatedBy', 'name');
+  const saved = row?.value || {};
+  const content = structuredClone(en.content);
+  const fallback = [];
+  const D = WEBSITE_CONTENT_DEFAULTS_TA;
+  for (const k of TA_SECTIONS) {
+    const enEdited = en.customised.includes(k);
+    if (saved[k] !== undefined && k === 'stats') {
+      // Only the labels are translated; figures and visibility always come from the English section
+      content.stats = { ...en.content.stats, items: en.content.stats.items.map((it, i) => ({ ...it, label: saved.stats.items?.[i]?.label || it.label })) };
+    } else if (saved[k] !== undefined) {
+      content[k] = k === 'hero' ? { ...en.content.hero, ...saved.hero, imageId: en.content.hero.imageId, imageAlt: saved.hero.imageAlt || en.content.hero.imageAlt } : saved[k];
+    } else if (k === 'stats') {
+      // Figures come from English; default labels are swapped for their Tamil versions
+      const defLabels = WEBSITE_CONTENT_DEFAULTS.stats.items.map((i) => i.label);
+      content.stats = { ...en.content.stats, items: en.content.stats.items.map((it) => { const i = defLabels.indexOf(it.label); return i >= 0 && D.statLabels[i] ? { ...it, label: D.statLabels[i] } : it; }) };
+      if (content.stats.items.some((it, i) => it.label === en.content.stats.items[i].label)) fallback.push(k);
+    } else if (D[k] && !enEdited) {
+      content[k] = k === 'hero' ? { ...en.content.hero, ...D.hero } : structuredClone(D[k]);
+    } else if (k !== 'announcement' || en.content.announcement.enabled) {
+      fallback.push(k);
+    }
+  }
+  for (const k of SECTIONS) if (!TA_SECTIONS.includes(k)) fallback.push(k);
+  return {
+    content,
+    customised: TA_SECTIONS.filter((k) => saved[k] !== undefined),
+    fallback,
+    updatedAt: row?.updatedAt || null,
+    updatedBy: row?.updatedBy?.name || null,
+  };
+}
+
 /** Saved sections merged over the defaults, plus which sections were edited and when. */
-export async function websiteContent() {
+export async function websiteContent(locale = 'en') {
+  if (locale === 'ta') return tamilContent(await websiteContent('en'));
   const row = await Setting.findOne({ key: KEY }).populate('updatedBy', 'name');
   const saved = row?.value || {};
   const content = {};
@@ -80,29 +128,42 @@ export async function websiteContent() {
 const router = Router();
 router.use(requirePermission('content'));
 
-router.get('/', async (_req, res) => {
-  res.json({ ...(await websiteContent()), defaults: WEBSITE_CONTENT_DEFAULTS });
+router.get('/', validate({ query: localeQuery }), async (req, res) => {
+  const { locale } = req.query;
+  res.json({ ...(await websiteContent(locale)), locale, defaults: locale === 'ta' ? WEBSITE_CONTENT_DEFAULTS_TA : WEBSITE_CONTENT_DEFAULTS, ...(locale === 'ta' ? { sections: TA_SECTIONS } : {}) });
 });
 
-async function save(req, value, changed, action) {
-  await Setting.findOneAndUpdate({ key: KEY }, { value, updatedBy: req.user._id }, { upsert: true });
-  await audit(req, action, 'Setting', KEY, Object.fromEntries(changed.map((k) => [k, { to: '[updated]' }])));
+async function save(req, locale, value, changed, action) {
+  const key = keyFor(locale);
+  await Setting.findOneAndUpdate({ key }, { value, updatedBy: req.user._id }, { upsert: true });
+  await audit(req, action, 'Setting', key, Object.fromEntries(changed.map((k) => [k, { to: '[updated]' }])));
 }
 
+const onlyTamilSections = (req, _res, next) => {
+  if (req.query.locale !== 'ta') return next();
+  const bad = Object.keys(req.body.sections ? Object.fromEntries(req.body.sections.map((k) => [k, 1])) : req.body).filter((k) => !TA_SECTIONS.includes(k));
+  if (bad.length) return next(badRequest(`These sections are English only: ${bad.join(', ')}`));
+  // The hero image is shared with the English page
+  if (req.body.hero) delete req.body.hero.imageId;
+  return next();
+};
+
 /** Save one or more sections (only the sections sent are changed). */
-router.put('/', validate({ body: contentSchema }), async (req, res) => {
-  const row = await Setting.findOne({ key: KEY });
-  await save(req, { ...(row?.value || {}), ...req.body }, Object.keys(req.body), 'WEBSITE_CONTENT_UPDATE');
-  res.json(await websiteContent());
+router.put('/', validate({ query: localeQuery, body: contentSchema }), onlyTamilSections, async (req, res) => {
+  const { locale } = req.query;
+  const row = await Setting.findOne({ key: keyFor(locale) });
+  await save(req, locale, { ...(row?.value || {}), ...req.body }, Object.keys(req.body), locale === 'ta' ? 'WEBSITE_CONTENT_TA_UPDATE' : 'WEBSITE_CONTENT_UPDATE');
+  res.json(await websiteContent(locale));
 });
 
 /** Restore sections to the defaults. */
-router.post('/reset', validate({ body: z.object({ sections: z.array(z.enum(SECTIONS)).min(1) }) }), async (req, res) => {
-  const row = await Setting.findOne({ key: KEY });
+router.post('/reset', validate({ query: localeQuery, body: z.object({ sections: z.array(z.enum(SECTIONS)).min(1) }) }), onlyTamilSections, async (req, res) => {
+  const { locale } = req.query;
+  const row = await Setting.findOne({ key: keyFor(locale) });
   const value = { ...(row?.value || {}) };
   for (const k of req.body.sections) delete value[k];
-  await save(req, value, req.body.sections, 'WEBSITE_CONTENT_RESET');
-  res.json(await websiteContent());
+  await save(req, locale, value, req.body.sections, locale === 'ta' ? 'WEBSITE_CONTENT_TA_RESET' : 'WEBSITE_CONTENT_RESET');
+  res.json(await websiteContent(locale));
 });
 
 /* ---------------- customer message templates (Website content › Messages) ---------------- */

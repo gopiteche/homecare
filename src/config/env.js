@@ -83,6 +83,13 @@ const schema = z.object({
   PUBLIC_SITE_URL: z.string().default('http://localhost:3000'),
   ADMIN_PORTAL_URL: z.string().default('http://localhost:5173'),
   PUBLIC_MEDIA_MAX_MB: z.coerce.number().default(3),
+  // Online payments for website bookings: none | razorpay | test (test = simulated checkout, development only)
+  PAYMENT_PROVIDER: z.enum(['none', 'razorpay', 'test']).default('none'),
+  RAZORPAY_KEY_ID: z.string().default(''),
+  RAZORPAY_KEY_SECRET: z.string().default(''),
+  RAZORPAY_WEBHOOK_SECRET: z.string().default(''),
+  // Family account sessions on the website (signed with JWT_ACCESS_SECRET)
+  FAMILY_SESSION_HOURS: z.coerce.number().min(1).max(168).default(12),
 
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().default(''),
   LOG_LEVEL: z.string().default('info'),
@@ -108,6 +115,8 @@ if (isProd) {
   if (env.EXPOSE_DEV_OTP) problems.push('EXPOSE_DEV_OTP must be false');
   if (!env.FILE_ENCRYPTION_KEY) problems.push('FILE_ENCRYPTION_KEY');
   if (env.OTP_SMS_PROVIDER === 'none' && env.OTP_EMAIL_PROVIDER === 'none') problems.push('OTP_SMS_PROVIDER or OTP_EMAIL_PROVIDER (codes cannot be delivered)');
+  if (env.PAYMENT_PROVIDER === 'test') problems.push('PAYMENT_PROVIDER=test (simulated payments) is for development only');
+  if (env.PAYMENT_PROVIDER === 'razorpay' && !(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET && env.RAZORPAY_WEBHOOK_SECRET)) problems.push('RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET');
   if (problems.length) {
     console.error(`Refusing to start in ${env.NODE_ENV}: fix ${problems.join(', ')}`);
     process.exit(1);

@@ -37,7 +37,7 @@ const otpSchema = new Schema({
   userId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
   target: { type: String, required: true }, // email or mobile the code was sent to
   channel: { type: String, enum: ['EMAIL', 'SMS'], required: true },
-  purpose: { type: String, enum: ['LOGIN', 'PASSWORD_RESET', 'VERIFY_CONTACT'], required: true },
+  purpose: { type: String, enum: ['LOGIN', 'PASSWORD_RESET', 'VERIFY_CONTACT', 'WEBSITE_ACCOUNT'], required: true },
   codeHash: { type: String, required: true }, // HMAC, never the code
   attempts: { type: Number, default: 0 },
   maxAttempts: { type: Number, required: true },

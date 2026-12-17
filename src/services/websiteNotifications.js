@@ -28,9 +28,12 @@ export const TEMPLATE_VARIABLES = [
   'supportWhatsApp',
   'trackUrl',
   'nurseDisplayName',
+  'amount',
+  'receiptNo',
+  'accountUrl',
 ];
 
-export const TEMPLATE_KEYS = ['booking_received', 'enquiry_received', 'booking_status', 'nurse_assigned'];
+export const TEMPLATE_KEYS = ['booking_received', 'enquiry_received', 'booking_status', 'nurse_assigned', 'payment_requested', 'payment_received'];
 
 export const DEFAULT_TEMPLATES = {
   booking_received: {
@@ -93,6 +96,30 @@ Our coordinator will call you to confirm the first visit.
 
 {{brandName}} Care Team · {{supportPhone}}`,
   },
+  payment_requested: {
+    subject: 'Payment for your home care booking {{bookingRef}}',
+    sms: '{{brandName}}: {{amount}} is due for your booking {{bookingRef}}. Pay securely after signing in with this mobile number: {{accountUrl}}',
+    email: `Dear {{customerName}},
+
+As agreed with your care coordinator, {{amount}} is due for your booking {{bookingRef}} ({{serviceName}}).
+
+Pay securely online after signing in with your mobile number: {{accountUrl}}
+You can also pay your coordinator directly. Questions? Call {{supportPhone}}.
+
+{{brandName}} Care Team`,
+  },
+  payment_received: {
+    subject: 'Payment received – {{bookingRef}}',
+    sms: '{{brandName}}: we received {{amount}} for booking {{bookingRef}}. Receipt {{receiptNo}}. Thank you.',
+    email: `Dear {{customerName}},
+
+We received your payment of {{amount}} for booking {{bookingRef}}.
+Receipt number: {{receiptNo}}
+
+Your receipt is in your account: {{accountUrl}}
+
+{{brandName}} Care Team · {{supportPhone}}`,
+  },
 };
 
 /** Fill placeholders from whitelisted variables only; unknown placeholders become blank. */
@@ -135,6 +162,7 @@ export function requestVars(r, extra = {}) {
     statusLabel: label(r.status),
     statusMessage: STATUS_PUBLIC_MESSAGE[r.status] || '',
     trackUrl: `${env.PUBLIC_SITE_URL.replace(/\/$/, '')}/track?ref=${encodeURIComponent(r.reference)}`,
+    accountUrl: `${env.PUBLIC_SITE_URL.replace(/\/$/, '')}/account`,
     ...extra,
   };
 }

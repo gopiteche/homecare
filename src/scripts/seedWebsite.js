@@ -36,7 +36,7 @@ export const CITIES = [
       { heading: 'Long-term elderly care', body: 'For seniors living alone or with working children, we arrange day, night or 24-hour support, with a coordinator who checks in with the family regularly.' },
     ],
     faqs: [{ q: 'Which areas of Chennai do you cover?', a: 'The areas listed on this page are those where we currently accept bookings. If your area is not listed, send an enquiry and our team will check.' }],
-    localities: [['Anna Nagar', '600040'], ['Adyar', '600020'], ['Velachery', '600042'], ['Tambaram', '600045'], ['Porur', '600116'], ['OMR', '600097'], ['T Nagar', '600017'], ['Chromepet', '600044'], ['Sholinganallur', '600119']],
+    localities: [['Anna Nagar', '600040', 13.085, 80.21], ['Adyar', '600020', 13.006, 80.257], ['Velachery', '600042', 12.976, 80.221], ['Tambaram', '600045', 12.925, 80.127], ['Porur', '600116', 13.035, 80.157], ['OMR', '600097', 12.962, 80.243], ['T Nagar', '600017', 13.042, 80.234], ['Chromepet', '600044', 12.952, 80.142], ['Sholinganallur', '600119', 12.901, 80.228]],
   },
   {
     name: 'Coimbatore',
@@ -44,7 +44,7 @@ export const CITIES = [
       'Nursing care at home in Coimbatore, including Gandhipuram, RS Puram, Peelamedu and Saravanampatti. Suitable for post-surgery recovery, elderly care and patients who need regular clinical procedures at home.',
     sections: [{ heading: 'Recovery at home in Coimbatore', body: 'After orthopaedic or cardiac procedures, many patients recover better at home. We coordinate nursing and physiotherapy so families do not have to arrange each visit separately.' }],
     faqs: [{ q: 'Can I book physiotherapy along with nursing in Coimbatore?', a: 'Yes. Choose the services you need while booking and your coordinator will plan them together.' }],
-    localities: [['Gandhipuram', '641012'], ['RS Puram', '641002'], ['Peelamedu', '641004'], ['Saravanampatti', '641035'], ['Saibaba Colony', '641011'], ['Singanallur', '641005']],
+    localities: [['Gandhipuram', '641012', 11.018, 76.967], ['RS Puram', '641002', 11.008, 76.951], ['Peelamedu', '641004', 11.027, 77.016], ['Saravanampatti', '641035', 11.078, 77.0], ['Saibaba Colony', '641011', 11.025, 76.944], ['Singanallur', '641005', 10.999, 77.032]],
   },
   {
     name: 'Trichy',
@@ -52,7 +52,7 @@ export const CITIES = [
       'Home nursing in Tiruchirappalli (Trichy) – Thillai Nagar, Srirangam, Cantonment, KK Nagar and Woraiyur. We support families caring for elderly and bedridden relatives at home.',
     sections: [{ heading: 'Support for families in Trichy', body: 'Whether your family lives in Trichy or you are arranging care for parents from another city, our coordinator keeps you updated on every stage of care.' }],
     faqs: [{ q: 'Can I arrange care in Trichy while living in another city?', a: 'Yes. You can book online, and our coordinator will keep you updated by phone or WhatsApp.' }],
-    localities: [['Thillai Nagar', '620018'], ['Srirangam', '620006'], ['Cantonment', '620001'], ['KK Nagar', '620021'], ['Woraiyur', '620003']],
+    localities: [['Thillai Nagar', '620018', 10.826, 78.684], ['Srirangam', '620006', 10.862, 78.69], ['Cantonment', '620001', 10.8, 78.684], ['KK Nagar', '620021', 10.773, 78.701], ['Woraiyur', '620003', 10.829, 78.676]],
   },
   {
     name: 'Madurai',
@@ -60,7 +60,7 @@ export const CITIES = [
       'Patient care and home nursing in Madurai, covering Anna Nagar, KK Nagar, Tallakulam, Thirunagar and Teppakulam. Day, night and 24-hour care can be arranged after a coordinator understands the patient’s needs.',
     sections: [{ heading: 'Elderly and bedridden care in Madurai', body: 'For bedridden patients we focus on positioning, hygiene, skin care and feeding support, and we teach family members simple routines that keep the patient comfortable.' }],
     faqs: [{ q: 'Do you offer night care in Madurai?', a: 'Night shifts can be arranged where a suitable professional is available. Choose a night plan while booking and we will confirm.' }],
-    localities: [['Anna Nagar', '625020'], ['KK Nagar', '625020'], ['Tallakulam', '625002'], ['Thirunagar', '625006'], ['Teppakulam', '625009']],
+    localities: [['Anna Nagar', '625020', 9.928, 78.146], ['KK Nagar', '625020', 9.934, 78.148], ['Tallakulam', '625002', 9.937, 78.133], ['Thirunagar', '625006', 9.881, 78.064], ['Teppakulam', '625009', 9.913, 78.138]],
   },
 ];
 
@@ -117,10 +117,12 @@ export async function seedWebsite({ demoCoverage = false, hideOthers = false, ba
     const doc = await upsert(City, { slug }, { name: c.name, slug, order: i, ...text, heroTitle: `Home Nursing Services in ${c.name}` });
     cityIds[c.name] = doc._id;
     out.cities++;
-    for (const [j, [name, pin]] of c.localities.entries()) {
+    for (const [j, [name, pin, lat, lng]] of c.localities.entries()) {
       const lslug = slugify(name);
-      const loc = await upsert(Locality, { cityId: doc._id, slug: lslug }, { cityId: doc._id, name, slug: lslug, pincodes: [pin], order: j, note: DEV_NOTE, isServiceable: demoCoverage });
+      const loc = await upsert(Locality, { cityId: doc._id, slug: lslug }, { cityId: doc._id, name, slug: lslug, pincodes: [pin], order: j, note: DEV_NOTE, isServiceable: demoCoverage, geo: { lat, lng } });
       if (demoCoverage && !loc.isServiceable) await Locality.updateOne({ _id: loc._id }, { isServiceable: true });
+      // Approximate neighbourhood centre for the coverage map; never overwrites a position an admin has set.
+      await Locality.updateOne({ _id: loc._id, 'geo.lat': null }, { geo: { lat, lng } });
       out.localities++;
     }
   }

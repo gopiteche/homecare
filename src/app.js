@@ -20,6 +20,7 @@ import fileRoutes, { publicFileRouter } from './routes/files.js';
 import { adminRouter, dashboardRouter, notificationsRouter } from './routes/admin.js';
 import nurseOperationsRoutes from './routes/nurseOperations.js';
 import publicRoutes from './routes/public.js';
+import accountRoutes from './routes/account.js';
 import websiteRequestRoutes from './routes/websiteRequests.js';
 import websiteContentRoutes from './routes/websiteContent.js';
 import websiteAdminRoutes from './routes/websiteAdmin.js';
@@ -34,7 +35,8 @@ export function createApp() {
   app.use(pinoHttp({ logger, genReqId: (req) => req.id, autoLogging: { ignore: (req) => req.url === '/health' } }));
   app.use(helmet());
   app.use(cors({ origin: corsOrigins, credentials: true }));
-  app.use(express.json({ limit: '1mb' }));
+  // Payment webhooks are verified against the exact bytes received, so keep them.
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/v1/public/payments/')) req.rawBody = buf; } }));
 
   app.get('/health', (_req, res) => res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'up' : 'down', time: new Date().toISOString() }));
 
@@ -48,6 +50,7 @@ export function createApp() {
   v1.use('/auth', authRoutes);
   v1.use('/', publicFileRouter);
   v1.use('/', publicRoutes); // CareNest website: /public/site, /public/services, /public/requests
+  v1.use('/', accountRoutes); // CareNest family accounts and payments: /public/account/*, /public/payments/*
   // Everything below requires a valid access token
   v1.use(requireAuth);
   v1.use(limitedAdminGuard); // website-only admin roles never reach clinical routes

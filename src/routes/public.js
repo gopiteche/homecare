@@ -3,7 +3,7 @@
  * /api/v1/public. Nothing here returns patient data or private staff data.
  *
  *   GET  /public/site · /public/content · /public/services · /public/services/:slug
- *   GET  /public/cities · /public/cities/:slug · /public/localities · /public/serviceability
+ *   GET  /public/cities · /public/cities/:slug · /public/localities · /public/serviceability · /public/coverage
  *   GET  /public/pricing · POST /public/pricing/estimate
  *   GET  /public/nurses · /public/testimonials · /public/faqs · /public/blog · /public/blog/:slug
  *   GET  /public/media/:id
@@ -58,7 +58,7 @@ const isId = (v) => typeof v === 'string' && mongoose.isValidObjectId(v);
 /* ------------------------------------------------------------------ shared validation */
 
 /** Indian mobile: accepts +91 / 0 prefixes, spaces and dashes; stores 10 digits. */
-const mobile = z
+export const mobile = z
   .string()
   .trim()
   .transform((s) => s.replace(/[\s-]/g, '').replace(/^\+?91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, ''))
@@ -176,7 +176,7 @@ async function websiteSettings() {
 }
 
 /** Tell every active admin (in-app + push). Body names the service and city only – no patient details. */
-async function alertAdmins(reqDoc) {
+export async function alertAdmins(reqDoc) {
   try {
     const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE, adminRole: { $nin: ['CONTENT_MANAGER'] } }).select('_id');
     const kind = { BOOKING: 'booking request', CALLBACK: 'callback request', CONTACT: 'contact message' }[reqDoc.type];
@@ -206,9 +206,10 @@ router.get('/public/site', async (_req, res) => {
   res.json({ site: { ...site, cities: cities.length ? cities.map((c) => c.name) : site.cities || [], cityLinks: cities.map((c) => ({ name: c.name, slug: c.slug })) } });
 });
 
-router.get('/public/content', async (_req, res) => {
+router.get('/public/content', validate({ query: z.object({ locale: z.enum(['en', 'ta']).default('en') }) }), async (req, res) => {
   cache(res);
-  const { content } = await websiteContent();
+  const { content, fallback } = await websiteContent(req.query.locale);
+  if (fallback) res.set('x-content-fallback', fallback.join(','));
   if (content.hero?.imageId) content.hero.image = { url: mediaUrl(content.hero.imageId), alt: content.hero.imageAlt || '' };
   // Statistics are only published when switched on with real figures
   if (!content.stats?.enabled) content.stats = { enabled: false, items: [] };
@@ -269,6 +270,32 @@ router.get('/public/cities/:slug', async (req, res) => {
     services: here.map((s) => publicService(s, packages, city._id)),
     packages: packagesFor(packages, { cityId: city._id }),
     testimonials: testimonials.map(publicTestimonial),
+  });
+});
+
+/**
+ * Coverage map: only localities an admin has marked serviceable, in active cities. Visitors' own
+ * location is never sent here – the website finds the nearest covered area in the browser.
+ */
+router.get('/public/coverage', async (_req, res) => {
+  const cities = await City.find({ isActive: true }).sort({ order: 1, name: 1 }).select('name slug');
+  const areas = await Locality.find({ isServiceable: true, cityId: { $in: cities.map((c) => c._id) } }).sort({ order: 1, name: 1 }).select('cityId name slug pincodes geo');
+  const byId = Object.fromEntries(cities.map((c) => [String(c._id), c]));
+  const rank = Object.fromEntries(cities.map((c, i) => [String(c._id), i]));
+  areas.sort((a, b) => rank[String(a.cityId)] - rank[String(b.cityId)]); // stable: keeps order/name within a city
+  cache(res);
+  res.json({
+    cities: cities.map((c) => ({ _id: c._id, name: c.name, slug: c.slug, areas: areas.filter((a) => String(a.cityId) === String(c._id)).length })).filter((c) => c.areas),
+    areas: areas.map((a) => ({
+      _id: a._id,
+      name: a.name,
+      slug: a.slug,
+      pincodes: a.pincodes,
+      city: byId[String(a.cityId)].name,
+      citySlug: byId[String(a.cityId)].slug,
+      lat: a.geo?.lat ?? null,
+      lng: a.geo?.lng ?? null,
+    })),
   });
 });
 
@@ -518,6 +545,6 @@ router.post(
   },
 );
 
-const publicNurseName = (u) => u.publicProfile?.displayName || [u.name?.first, u.name?.last ? `${u.name.last[0]}.` : ''].filter(Boolean).join(' ');
+export const publicNurseName = (u) => u.publicProfile?.displayName || [u.name?.first, u.name?.last ? `${u.name.last[0]}.` : ''].filter(Boolean).join(' ');
 
 export default router;

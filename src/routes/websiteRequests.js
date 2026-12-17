@@ -8,7 +8,7 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { Assignment, MessageLog, Patient, User, WebsiteRequest, nextSequence } from '../models/index.js';
+import { Assignment, MessageLog, Patient, User, WebsitePayment, WebsiteRequest, nextSequence } from '../models/index.js';
 import { WEBSITE_REQUEST_TYPES } from '../models/WebsiteRequest.js';
 import { requirePermission } from '../middleware/adminAccess.js';
 import { idParam, objectId, validate } from '../middleware/common.js';
@@ -18,6 +18,7 @@ import { emitToRole } from '../services/realtime.js';
 import { ALL_REQUEST_STATUS, BOOKING_OPEN, REASON_REQUIRED, STATUS_LABELS, allowedNext, label, transitionError } from '../services/bookingStatus.js';
 import { notifyCustomer } from '../services/websiteNotifications.js';
 import { suggestNurses } from '../services/websiteCatalog.js';
+import { outstanding, paymentsEnabled } from '../services/paymentService.js';
 import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 
@@ -101,9 +102,12 @@ router.get('/:id', requirePermission('bookings.view'), validate({ params: idPara
     .populate('notes.by history.by', 'name')
     .populate('patientId', 'patientCode name');
   if (!r) throw notFound();
-  const messages = await MessageLog.find({ websiteRequestId: r._id }).sort({ createdAt: -1 }).limit(50);
+  const [messages, payments] = await Promise.all([
+    MessageLog.find({ websiteRequestId: r._id }).sort({ createdAt: -1 }).limit(50),
+    WebsitePayment.find({ websiteRequestId: r._id }).sort({ createdAt: -1 }).limit(50).select('amount provider orderId paymentId method status receiptNo paidAt failureReason createdAt'),
+  ]);
   await audit(req, 'WEBSITE_REQUEST_VIEW', 'WebsiteRequest', r._id);
-  res.json({ request: r, allowedNext: allowedNext(r.type, r.status), labels: STATUS_LABELS, messages });
+  res.json({ request: r, allowedNext: allowedNext(r.type, r.status), labels: STATUS_LABELS, messages, payments, paymentsEnabled: paymentsEnabled(), outstanding: outstanding(r) });
 });
 
 /** Status change, internal note, coordinator, schedule edits. */
@@ -289,6 +293,77 @@ router.post(
       notifyCustomer(r, 'nurse_assigned', { nurseDisplayName: name });
     }
     res.json({ request: r, assignment, allowedNext: allowedNext(r.type, r.status) });
+  },
+);
+
+/**
+ * Ask the family to pay online (or clear the request with amountDue 0). The amount is set by a
+ * coordinator after the assessment – the website never charges the indicative estimate on its own.
+ */
+router.patch(
+  '/:id/payment',
+  requirePermission('bookings'),
+  validate({
+    params: idParam,
+    body: z.object({
+      amountDue: z.coerce.number().int().min(0).max(10_000_000),
+      purpose: z.enum(['ADVANCE', 'FULL', 'BALANCE']).default('ADVANCE'),
+      note: z.string().trim().max(300).optional(),
+      notifyCustomer: z.boolean().default(true),
+    }),
+  }),
+  async (req, res) => {
+    const r = await WebsiteRequest.findById(req.params.id);
+    if (!r) throw notFound();
+    if (r.type !== 'BOOKING') throw badRequest('Payments are requested on bookings only');
+    if (['CANCELLED', 'REJECTED'].includes(r.status)) throw conflict('This booking is closed');
+    const { amountDue, purpose, note: text } = req.body;
+    const paid = r.payment?.amountPaid || 0;
+    if (amountDue && amountDue <= paid) throw badRequest('Validation failed', [{ path: 'amountDue', message: `The family has already paid ₹${paid.toLocaleString('en-IN')}. Enter the new total due, more than that.` }]);
+    const before = r.payment?.amountDue || 0;
+    r.payment = {
+      ...(r.payment?.toObject?.() || {}),
+      amountDue: amountDue || paid,
+      purpose,
+      note: text,
+      requestedAt: new Date(),
+      requestedBy: req.user._id,
+      amountPaid: paid,
+      status: amountDue ? 'DUE' : paid ? 'PAID' : 'NONE',
+    };
+    r.history.push({ status: r.status, note: amountDue ? `Payment requested: ₹${amountDue.toLocaleString('en-IN')} total (${purpose.toLowerCase()})` : 'Payment request withdrawn', by: req.user._id });
+    await r.save();
+    await audit(req, 'WEBSITE_PAYMENT_REQUEST', 'WebsiteRequest', r._id, { amountDue: { from: before, to: amountDue } });
+    emitToRole(ROLES.ADMIN, 'admin:website-request', { _id: r._id, reference: r.reference, type: r.type, status: r.status });
+    if (amountDue && req.body.notifyCustomer) notifyCustomer(r, 'payment_requested', { amount: `₹${outstanding(r).toLocaleString('en-IN')}` });
+    res.json({ request: r, outstanding: outstanding(r) });
+  },
+);
+
+/** Close a change the family asked for from their account (cancel / new date). */
+router.post(
+  '/:id/customer-requests/:crId',
+  requirePermission('bookings'),
+  validate({
+    params: z.object({ id: objectId, crId: objectId }),
+    body: z.object({ decision: z.enum(['DONE', 'DECLINED']), note: z.string().trim().max(500).optional() }),
+  }),
+  async (req, res) => {
+    const r = await WebsiteRequest.findById(req.params.id);
+    if (!r) throw notFound();
+    const cr = r.customerRequests.id(req.params.crId);
+    if (!cr) throw notFound('Request not found');
+    if (cr.status !== 'OPEN') throw conflict('This has already been handled.');
+    cr.status = req.body.decision;
+    cr.resolvedAt = new Date();
+    cr.resolvedBy = req.user._id;
+    const what = cr.kind === 'CANCEL' ? 'cancellation request' : `date change to ${cr.startDate}`;
+    // The coordinator applies the actual change (status or schedule) with the normal controls.
+    r.history.push({ status: r.status, note: `Your ${what} was ${req.body.decision === 'DONE' ? 'handled' : 'not possible'}${req.body.note ? ` – ${req.body.note}` : ''}`, by: req.user._id });
+    await r.save();
+    await audit(req, 'WEBSITE_CUSTOMER_REQUEST', 'WebsiteRequest', r._id, { [cr.kind]: { from: 'OPEN', to: cr.status } });
+    emitToRole(ROLES.ADMIN, 'admin:website-request', { _id: r._id, reference: r.reference, type: r.type, status: r.status });
+    res.json({ request: r });
   },
 );
 

@@ -53,6 +53,8 @@ const localitySchema = new Schema(
     serviceIds: [{ type: Schema.Types.ObjectId, ref: 'CareService' }],
     note: String,
     order: { type: Number, default: 0 },
+    // Approximate centre for the website's coverage map (the map shows serviceable localities only)
+    geo: { lat: { type: Number, min: 6, max: 37 }, lng: { type: Number, min: 68, max: 98 } },
   },
   { timestamps: true },
 );
@@ -191,3 +193,27 @@ const blogSchema = new Schema(
   { timestamps: true },
 );
 export const BlogPost = mongoose.model('BlogPost', blogSchema);
+
+/**
+ * An online payment attempt for a website booking (Razorpay, or the "test" provider in development).
+ * Amounts are whole rupees; the provider order is created for exactly this amount. A payment counts
+ * only after the provider's signature (checkout) or webhook has been verified on the server.
+ */
+const paymentSchema = new Schema(
+  {
+    websiteRequestId: { type: Schema.Types.ObjectId, ref: 'WebsiteRequest', required: true, index: true },
+    reference: { type: String, required: true }, // booking reference, for receipts and search
+    amount: { type: Number, required: true, min: 1 },
+    currency: { type: String, default: 'INR' },
+    provider: { type: String, enum: ['razorpay', 'test'], required: true },
+    orderId: { type: String, required: true, unique: true },
+    paymentId: String,
+    method: String, // upi | card | netbanking | wallet (from the provider, when known)
+    status: { type: String, enum: ['CREATED', 'PAID', 'FAILED'], default: 'CREATED', index: true },
+    receiptNo: String, // CN-2026-000123, issued when paid
+    paidAt: Date,
+    failureReason: String,
+  },
+  { timestamps: true },
+);
+export const WebsitePayment = mongoose.model('WebsitePayment', paymentSchema);

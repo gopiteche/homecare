@@ -97,6 +97,30 @@ const websiteRequestSchema = new Schema(
       },
     ],
     cancelReason: String,
+    // Changes the family asked for from their account (a coordinator reviews and applies them)
+    customerRequests: [
+      {
+        kind: { type: String, enum: ['RESCHEDULE', 'CANCEL'], required: true },
+        startDate: String,
+        preferredTime: String,
+        note: String,
+        status: { type: String, enum: ['OPEN', 'DONE', 'DECLINED'], default: 'OPEN' },
+        at: { type: Date, default: Date.now },
+        resolvedAt: Date,
+        resolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      },
+    ],
+    // Online payment requested by a coordinator (amount in rupees). Payments themselves are WebsitePayment documents.
+    payment: {
+      amountDue: Number,
+      purpose: { type: String, enum: ['ADVANCE', 'FULL', 'BALANCE'] },
+      note: String,
+      requestedAt: Date,
+      requestedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      amountPaid: { type: Number, default: 0 },
+      status: { type: String, enum: ['NONE', 'DUE', 'PAID'], default: 'NONE' },
+      paidAt: Date,
+    },
     assignedTo: { type: Schema.Types.ObjectId, ref: 'User' }, // coordinator handling the request
     nurseId: { type: Schema.Types.ObjectId, ref: 'User', index: true }, // assigned care professional
     assignmentId: { type: Schema.Types.ObjectId, ref: 'Assignment' },
