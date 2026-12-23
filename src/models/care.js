@@ -55,6 +55,18 @@ const carePlanSchema = new Schema(
     interventions: [{ description: String, frequency: String }],
     services: [{ serviceId: { type: Schema.Types.ObjectId, ref: 'CareService' }, frequency: String, durationMinutes: Number }],
     precautions: [String],
+    // Repeating visits. The planner turns each line into visits a few weeks ahead (Settings → Scheduling).
+    schedule: [
+      {
+        serviceId: { type: Schema.Types.ObjectId, ref: 'CareService' },
+        daysOfWeek: [{ type: Number, min: 0, max: 6 }], // 0 = Sunday, India time
+        time: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ }, // IST start, "09:30"
+        durationMinutes: { type: Number, min: 15, max: 1440 },
+        nurseId: { type: Schema.Types.ObjectId, ref: 'User' }, // preferred nurse; empty = primary nurse
+        skills: [String],
+        active: { type: Boolean, default: true },
+      },
+    ],
     startDate: Date,
     endDate: Date,
     status: { type: String, enum: ['DRAFT', 'ACTIVE', 'ON_HOLD', 'COMPLETED'], default: 'ACTIVE' },
@@ -128,6 +140,11 @@ const visitSchema = new Schema(
     serviceId: { type: Schema.Types.ObjectId, ref: 'CareService' },
     carePlanId: { type: Schema.Types.ObjectId, ref: 'CarePlan' },
     seriesId: { type: String, index: true }, // shared by visits generated from one recurrence rule
+    source: { type: String, enum: ['MANUAL', 'CARE_PLAN', 'REPLACEMENT'], default: 'MANUAL' },
+    // Care-plan visits: planId:lineId:YYYY-MM-DD, so the planner never makes the same visit twice
+    slotKey: String,
+    slotSig: String, // the plan line as it was when this visit was made (time, length, nurse, service)
+    manualOverride: { type: Boolean, default: false }, // moved by hand: the planner leaves it alone
     scheduledStart: { type: Date, required: true, index: true },
     scheduledEnd: { type: Date, required: true },
     status: { type: String, enum: Object.values(VISIT_STATUS), default: VISIT_STATUS.SCHEDULED, index: true },
@@ -155,5 +172,7 @@ const visitSchema = new Schema(
 );
 visitSchema.index({ nurseId: 1, scheduledStart: 1 });
 visitSchema.index({ status: 1, scheduledStart: 1 });
+visitSchema.index({ slotKey: 1 }, { unique: true, partialFilterExpression: { slotKey: { $type: 'string' } } });
+visitSchema.index({ carePlanId: 1, scheduledStart: 1 });
 
 export const Visit = mongoose.model('Visit', visitSchema);

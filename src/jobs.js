@@ -2,7 +2,8 @@ import { logger } from './config/logger.js';
 import { sweepExpiredRings } from './services/consultationService.js';
 import { backfillWhen, markNoShows, sendReminders } from './services/bookingService.js';
 import { markMissedVisits } from './routes/visits.js';
-import { runDailyDigest, runVisitAlerts } from './services/automationService.js';
+import { runDailyDigest, runExpiryReminders, runVisitAlerts } from './services/automationService.js';
+import { generatePlans } from './services/scheduleService.js';
 import { Consultation } from './models/index.js';
 import { CONSULT_STATUS } from './utils/constants.js';
 
@@ -35,6 +36,17 @@ export function startJobs() {
   every(10 * 60_000, 'daily-digest', async () => {
     const r = await runDailyDigest();
     if (r) logger.info(r, 'Daily digest sent');
+  });
+  // Care plans → visits for the next weeks. Safe to repeat (slot keys), so hourly is fine;
+  // a day's new slots appear soon after midnight.
+  every(60 * 60_000, 'care-plan-planner', async () => {
+    const r = await generatePlans();
+    if (r.created || r.needs) logger.info(r, 'Care-plan visits planned');
+  });
+  // Staff licence and certificate expiry reminders (30, 15, 7 days and on expiry), once per step.
+  every(6 * 60 * 60_000, 'document-expiry', async () => {
+    const r = await runExpiryReminders();
+    if (r.sent) logger.info(r, 'Document expiry reminders sent');
   });
   // Accepted calls that never connected (both apps died) are closed after 10 minutes.
   every(60_000, 'stale-accepted', async () => {

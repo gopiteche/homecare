@@ -51,6 +51,16 @@ export const POLICY = [
   [READ, /^\/admin\/rules(\/.*)?$/, ANY_ADMIN],
   [WRITE, /^\/admin\/rules\/[^/]+$/, 'rules.edit'], // restricted groups also need Super Admin (route)
   [READ, /^\/admin\/devices$/, ANY_ADMIN],
+  // Scheduling setup and calendar
+  [READ, /^\/admin\/(holidays|shifts)$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/(holidays|shifts)(\/[^/]+)?$/, 'settings.edit'],
+  [READ, /^\/admin\/schedule(\/suggest)?$/, ANY_ADMIN],
+  [READ, /^\/admin\/visit-needs(\/[^/]+\/suggestions)?$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/schedule\/generate$/, 'schedule.manage'],
+  [WRITE, /^\/admin\/visit-needs\/[^/]+\/(fill|cancel)$/, 'schedule.manage'],
+  [WRITE, /^\/admin\/nurses\/[^/]+\/(work|documents\/[^/]+)$/, 'staff.manage'],
+  [READ, /^\/admin\/documents\/expiring$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/patients\/[^/]+\/(location|vital-limits)$/, 'patients.manage'],
   [WRITE, /^\/admin\/devices\/[^/]+$/, 'devices.approve'],
 ];
 

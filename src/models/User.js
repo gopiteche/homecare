@@ -11,6 +11,9 @@ const documentRefSchema = new Schema(
     verifiedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     verifiedAt: Date,
     note: String,
+    title: String, // e.g. "Nursing council registration"
+    expiresAt: Date, // licences and certificates: reminders 30, 15 and 7 days before
+    remindersSent: [{ type: Number }], // thresholds already reminded (30, 15, 7, 0 = expired)
   },
   { _id: true, timestamps: true },
 );
@@ -20,6 +23,7 @@ const professionalSchema = new Schema(
     registrationNumber: String,
     registrationCouncil: String, // e.g. State Nursing Council / State Medical Council
     registrationValidUntil: Date,
+    registrationRemindersSent: [{ type: Number }],
     qualifications: [{ title: String, institution: String, year: Number }],
     specializations: [String],
     yearsOfExperience: Number,
@@ -29,6 +33,20 @@ const professionalSchema = new Schema(
     canPrescribe: { type: Boolean, default: false }, // doctors only, set by admin after verification
     consultationFee: Number, // doctors: fee for a booked video consultation (INR)
     bio: String, // short profile shown on the booking screen
+  },
+  { _id: false },
+);
+
+/** Nurse work profile, used by the planner to pick a nurse who is free. */
+const workSchema = new Schema(
+  {
+    skills: [String], // e.g. WOUND_CARE, IV, CATHETER, ICU, ELDER_CARE
+    homeGeo: { lat: Number, lng: Number }, // start point for distance; never shown to patients
+    maxVisitsPerDay: { type: Number, min: 1, max: 20 }, // empty = Settings → Scheduling
+    weeklyOff: { type: [Number], default: undefined }, // 0 = Sunday; empty = Settings → Leave
+    shiftId: { type: Schema.Types.ObjectId, ref: 'Shift' },
+    joiningDate: Date,
+    exitDate: Date,
   },
   { _id: false },
 );
@@ -59,6 +77,7 @@ const userSchema = new Schema(
     employeeId: String,
     professional: professionalSchema,
     availability: availabilitySchema,
+    work: workSchema,
     // Public website profile (nurses). Published only when show && approved; never exposes
     // contact details, registration numbers, documents or patient information.
     publicProfile: {

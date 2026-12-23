@@ -9,3 +9,4 @@ export { WebsiteRequest } from './WebsiteRequest.js';
 export { City, Locality, PricingPackage, PricingRule, Testimonial, MediaAsset, MessageLog, BlogPost, WebsitePayment } from './website.js';
 export { JobOpening, JobApplication } from './Careers.js';
 export { RuleSet, RuleVersion, Device, DEVICE_STATUS } from './platform.js';
+export { Holiday, Shift, VisitNeed, NEED_REASONS } from './scheduling.js';

@@ -6,13 +6,17 @@
  *  - "needs attention": a live list of what an administrator should act on
  * Notifications carry names of staff and patient codes only, never clinical details.
  */
-import { CaregiverLink, Device, LeaveRequest, Patient, Setting, User, Visit } from '../models/index.js';
+import { CaregiverLink, Device, LeaveRequest, Patient, Setting, User, Visit, VisitNeed } from '../models/index.js';
 import { ACCOUNT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { notify } from './notificationService.js';
 import { getRules } from '../rules/service.js';
 import { getPolicy, istDay, leaveConflicts, leaveDate, todaySnapshot } from './workforceService.js';
 
 const V = VISIT_STATUS;
+const NEED_TEXT = {
+  NO_NURSE_ASSIGNED: 'no nurse assigned', NURSE_ON_LEAVE: 'usual nurse on leave', NURSE_WEEKLY_OFF: 'usual nurse’s weekly off',
+  OUTSIDE_SHIFT: 'outside the usual nurse’s shift', NURSE_BUSY: 'usual nurse busy', NURSE_FULL: 'usual nurse fully booked', NURSE_INACTIVE: 'usual nurse not active',
+};
 const fullName = (n) => [n?.first, n?.last].filter(Boolean).join(' ');
 const hhmm = (d) => new Date(d).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 
@@ -103,6 +107,56 @@ export async function runDailyDigest(now = new Date()) {
   return { day, body };
 }
 
+const DAY_MS = 86400_000;
+const EXPIRY_STEPS = [0, 7, 15, 30]; // days before expiry when a reminder goes out (0 = expired)
+const docLabel = (d) => d.title || String(d.kind || 'Document').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
+
+/** Licences and certificates of active staff that expire within 30 days (or already have). */
+async function expiringCredentials(now) {
+  const soon = new Date(now.getTime() + 30 * DAY_MS);
+  const users = await User.find({
+    role: { $in: [ROLES.NURSE, ROLES.DOCTOR] },
+    status: ACCOUNT_STATUS.ACTIVE,
+    $or: [{ 'professional.documents.expiresAt': { $lte: soon } }, { 'professional.registrationValidUntil': { $lte: soon } }],
+  });
+  const out = [];
+  for (const u of users) {
+    const reg = u.professional?.registrationValidUntil;
+    if (reg && reg <= soon) out.push({ user: u, label: 'Council registration', expiresAt: reg, sent: u.professional.registrationRemindersSent || (u.professional.registrationRemindersSent = []) });
+    for (const d of u.professional?.documents || []) {
+      if (d.expiresAt && d.expiresAt <= soon && d.status !== 'REJECTED') out.push({ user: u, label: docLabel(d), expiresAt: d.expiresAt, sent: d.remindersSent || (d.remindersSent = []), docId: d._id });
+    }
+  }
+  return out;
+}
+
+/**
+ * Reminders 30, 15 and 7 days before a staff licence or certificate expires, and on the day it
+ * expires: to the person and to administrators, once per step. Safe to run often.
+ */
+export async function runExpiryReminders(now = new Date()) {
+  const items = await expiringCredentials(now);
+  const admins = items.length ? await adminIds() : [];
+  let sent = 0;
+  const touched = new Set();
+  for (const it of items) {
+    const daysLeft = Math.ceil((it.expiresAt - now) / DAY_MS);
+    const step = EXPIRY_STEPS.find((s) => daysLeft <= s);
+    if (step === undefined || it.sent.includes(step)) continue;
+    it.sent.push(step);
+    touched.add(it.user);
+    const when = daysLeft <= 0 ? 'has expired' : `expires in ${daysLeft} day${daysLeft === 1 ? '' : 's'}`;
+    notify(it.user._id, { type: 'DOCUMENT_EXPIRING', title: 'Document expiring', body: `Your ${it.label.toLowerCase()} ${when}. Please send the renewed copy to the office.` }).catch(() => {});
+    for (const a of admins) notify(a, { type: 'STAFF_DOCUMENT_EXPIRING', title: 'Staff document expiring', body: `${fullName(it.user.name)} · ${it.label} ${when}` }).catch(() => {});
+    sent += 1;
+  }
+  for (const u of touched) {
+    u.markModified('professional');
+    await u.save();
+  }
+  return { sent };
+}
+
 /**
  * What an administrator should act on now, most urgent first. Each item has a kind, a
  * severity (high / medium / low), a short title and the ids needed to open it.
@@ -111,7 +165,7 @@ export async function attentionItems(now = new Date()) {
   const [policy, alerts] = await Promise.all([getPolicy(), getRules('alerts')]);
   const dayStart = new Date(Date.parse(`${istDay(now)}T00:00:00Z`) - 330 * 60_000);
   const ahead = new Date(now.getTime() + alerts.leaveClashLookaheadDays * 86400_000);
-  const [late, overdue, missedToday, pending, approvedSoon, lowRatings, noLocation, newPhones] = await Promise.all([
+  const [late, overdue, missedToday, pending, approvedSoon, lowRatings, noLocation, newPhones, openNeeds, expiring] = await Promise.all([
     Visit.find({ status: V.SCHEDULED, scheduledStart: { $lte: new Date(now - policy.lateGraceMinutes * 60_000), $gte: dayStart } })
       .select('scheduledStart nurseId patientId').populate('nurseId', 'name').populate('patientId', 'patientCode').sort({ scheduledStart: 1 }).limit(50).lean(),
     Visit.find({ status: V.STARTED, scheduledEnd: { $lte: new Date(now - policy.checkoutReminderMinutes * 60_000) } })
@@ -123,6 +177,8 @@ export async function attentionItems(now = new Date()) {
       .select('feedback scheduledStart nurseId patientId').populate('nurseId', 'name').populate('patientId', 'patientCode').limit(20).lean(),
     Visit.distinct('patientId', { status: V.SCHEDULED, scheduledStart: { $gte: now, $lte: ahead } }).then((ids) => Patient.find({ _id: { $in: ids }, 'address.geo.lat': null }).select('patientCode name').limit(20).lean()),
     Device.find({ status: 'PENDING' }).populate('userId', 'name role').sort({ firstSeenAt: 1 }).limit(30).lean(),
+    VisitNeed.find({ status: 'OPEN', scheduledStart: { $gte: now, $lte: new Date(now.getTime() + 7 * DAY_MS) } }).populate('patientId', 'patientCode').sort({ scheduledStart: 1 }).limit(30).lean(),
+    expiringCredentials(now),
   ]);
 
   const items = [];
@@ -147,6 +203,14 @@ export async function attentionItems(now = new Date()) {
   for (const v of lowRatings) items.push({ kind: 'LOW_RATING', severity: 'medium', title: `Low rating (${v.feedback.rating}/5) · ${v.patientId?.patientCode}`, detail: `${fullName(v.nurseId?.name)}${v.feedback.comment ? ` · “${v.feedback.comment.slice(0, 80)}”` : ''}`, visitId: v._id, nurseId: v.nurseId?._id });
   for (const p of noLocation) items.push({ kind: 'PATIENT_LOCATION', severity: 'medium', title: `Add map location · ${p.patientCode}`, detail: 'Visits this week cannot be checked in without it', patientId: p._id });
 
+  for (const n of openNeeds) {
+    const soon = n.scheduledStart - now < 2 * DAY_MS;
+    items.push({ kind: 'VISIT_NEEDS_NURSE', severity: soon ? 'high' : 'medium', title: `Choose a nurse · ${n.patientId?.patientCode}`, detail: `${istDay(n.scheduledStart)} ${hhmm(n.scheduledStart)} · ${NEED_TEXT[n.reason] || 'needs a nurse'}`, needId: n._id, patientId: n.patientId?._id });
+  }
+  for (const e of expiring) {
+    const daysLeft = Math.ceil((e.expiresAt - now) / DAY_MS);
+    items.push({ kind: 'DOCUMENT_EXPIRING', severity: daysLeft <= 0 ? 'high' : daysLeft <= 7 ? 'medium' : 'low', title: `${e.label} ${daysLeft <= 0 ? 'expired' : 'expiring'} · ${fullName(e.user.name)}`, detail: daysLeft <= 0 ? `Expired on ${istDay(e.expiresAt)}` : `Expires ${istDay(e.expiresAt)} (${daysLeft} day${daysLeft === 1 ? '' : 's'})`, userId: e.user._id });
+  }
   for (const d of newPhones) {
     items.push({ kind: 'DEVICE_PENDING', severity: 'low', title: `New phone · ${fullName(d.userId?.name)}`, detail: `${d.deviceName || 'Unknown phone'} · first used ${istDay(d.firstSeenAt)} ${hhmm(d.firstSeenAt)}`, deviceId: d._id, userId: d.userId?._id });
   }

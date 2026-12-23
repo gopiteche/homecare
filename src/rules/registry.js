@@ -86,6 +86,43 @@ export const RULE_GROUPS = {
       leaveClashLookaheadDays: { ...int(1, 60), default: 7, label: 'Warn about approved leave with visits in the next (days)' },
     },
   },
+  scheduling: {
+    label: 'Scheduling',
+    help: 'How care plans turn into visits, and when a nurse counts as free.',
+    editBy: 'ADMIN',
+    fields: {
+      generateWeeksAhead: { ...int(1, 12), default: 4, label: 'Create visits from care plans for the next (weeks)', help: 'The planner runs every night and when a care plan changes.' },
+      skipHolidays: { ...bool(), default: false, label: 'Do not plan care-plan visits on company holidays', help: 'Off by default: home care usually continues on holidays.' },
+      maxVisitsPerDay: { ...int(1, 20), default: 8, label: 'Most visits for one nurse in a day', help: 'Used when a nurse has no limit of their own.' },
+      keepInsideShift: { ...bool(), default: true, label: 'Only give a nurse visits inside their shift', help: 'Applies only to nurses who have a shift set.' },
+    },
+  },
+  vitalLimits: {
+    label: 'Vital sign limits',
+    help: 'General limits used for patients who have no limits of their own. Readings outside them are highlighted for the nurse. Please have your doctor review these numbers.',
+    editBy: 'ADMIN',
+    fields: {
+      systolicMin: { ...int(40, 300), default: 90, label: 'Systolic BP lowest (mmHg)' },
+      systolicMax: { ...int(40, 300), default: 160, label: 'Systolic BP highest (mmHg)' },
+      diastolicMin: { ...int(20, 200), default: 50, label: 'Diastolic BP lowest (mmHg)' },
+      diastolicMax: { ...int(20, 200), default: 100, label: 'Diastolic BP highest (mmHg)' },
+      pulseMin: { ...int(20, 250), default: 50, label: 'Pulse lowest (per minute)' },
+      pulseMax: { ...int(20, 250), default: 120, label: 'Pulse highest (per minute)' },
+      temperatureMin: { ...num(30, 45, 0.1), default: 35.5, label: 'Temperature lowest (°C)' },
+      temperatureMax: { ...num(30, 45, 0.1), default: 38, label: 'Temperature highest (°C)' },
+      spo2Min: { ...int(50, 100), default: 92, label: 'SpO₂ lowest (%)' },
+      glucoseMin: { ...int(10, 900), default: 70, label: 'Blood sugar lowest (mg/dL)' },
+      glucoseMax: { ...int(10, 900), default: 250, label: 'Blood sugar highest (mg/dL)' },
+      respiratoryMin: { ...int(4, 80), default: 10, label: 'Breathing rate lowest (per minute)' },
+      respiratoryMax: { ...int(4, 80), default: 24, label: 'Breathing rate highest (per minute)' },
+    },
+    check: (v) => {
+      for (const k of ['systolic', 'diastolic', 'pulse', 'temperature', 'glucose', 'respiratory']) {
+        if (v[`${k}Min`] >= v[`${k}Max`]) return `${k}: the lowest value must be below the highest`;
+      }
+      return null;
+    },
+  },
   security: {
     label: 'Security',
     help: 'Phones and app lock.',

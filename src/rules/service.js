@@ -45,6 +45,8 @@ export async function updateRules(group, patch, { userId, note, expectedVersion 
   if (expectedVersion !== undefined && expectedVersion !== version) throw stale();
   const current = ruleValues(fresh);
   const next = { ...current, ...parsed.data };
+  const problem = RULE_GROUPS[group].check?.(next);
+  if (problem) throw badRequest(problem);
   const changed = Object.keys(parsed.data)
     .filter((k) => JSON.stringify(current[k]) !== JSON.stringify(next[k]))
     .map((field) => ({ field, from: current[field], to: next[field] }));

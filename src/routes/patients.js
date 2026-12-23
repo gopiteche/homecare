@@ -14,6 +14,7 @@ import { ADVICE_STATUS, CAREGIVER_PERMISSIONS, ROLES } from '../utils/constants.
 import { badRequest, forbidden, notFound } from '../utils/errors.js';
 import { hashPassword, passwordSchema } from './auth.js';
 import { shapeVisit } from './visits.js';
+import { effectiveVitalLimits } from '../services/vitalLimits.js';
 
 const router = Router();
 
@@ -126,6 +127,13 @@ router.patch('/:id', validate({ params: idParam, body: patientBase.partial().str
   const phi = ['allergies', 'currentMedications', 'medicalHistory', 'primaryDiagnosis', 'address', 'phone', 'email', 'dateOfBirth'];
   await audit(req, 'PATIENT_UPDATE', 'Patient', p._id, diff(before, req.body, phi));
   res.json({ patient: shapePatient(p, ctx) });
+});
+
+/** Vital sign limits for this patient (own limits, else Settings). Care team only. */
+router.get('/:id/vital-limits', validate({ params: idParam }), async (req, res) => {
+  const ctx = await resolvePatientAccess(req.user, req.params.id);
+  if (!isClinical(ctx)) throw forbidden();
+  res.json(await effectiveVitalLimits(ctx.patient));
 });
 
 /** Everything a nurse needs on arrival: care plan, allergies, history, recent vitals, latest advice. */

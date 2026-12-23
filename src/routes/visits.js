@@ -8,6 +8,7 @@ import { audit } from '../services/auditService.js';
 import { getRules } from '../rules/service.js';
 import { notifyPatientSide } from '../services/automationService.js';
 import { notify } from '../services/notificationService.js';
+import { assertFree, checkNurse } from '../services/scheduleService.js';
 import { ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { randomToken } from '../utils/crypto.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
@@ -188,7 +189,7 @@ router.get('/:id', validate({ params: idParam }), async (req, res) => {
 router.patch(
   '/:id',
   requireRole(ROLES.ADMIN),
-  validate({ params: idParam, body: z.object({ start: z.coerce.date().optional(), durationMinutes: z.number().int().min(15).optional(), nurseId: objectId.optional() }).strict() }),
+  validate({ params: idParam, body: z.object({ start: z.coerce.date().optional(), durationMinutes: z.number().int().min(15).optional(), nurseId: objectId.optional(), force: z.boolean().optional() }).strict() }),
   async (req, res) => {
     const visit = await Visit.findById(req.params.id);
     if (!visit) throw notFound('Visit not found');
@@ -201,6 +202,9 @@ router.patch(
     const duration = req.body.durationMinutes || (visit.scheduledEnd - visit.scheduledStart) / 60000;
     if (req.body.start) visit.scheduledStart = req.body.start;
     visit.scheduledEnd = new Date(visit.scheduledStart.getTime() + duration * 60000);
+    // Leave, other visits and inactive nurses always block; weekly off, shift and daily limit can be confirmed.
+    assertFree(await checkNurse(visit.nurseId, visit.scheduledStart, visit.scheduledEnd, { excludeVisitId: visit._id }), req.body.force);
+    if (visit.source === 'CARE_PLAN') visit.manualOverride = true; // the planner leaves a hand-moved visit alone
     await visit.save();
     await audit(req, 'VISIT_RESCHEDULE', 'Visit', visit._id, { scheduledStart: { from: before.scheduledStart, to: visit.scheduledStart }, nurseId: { from: before.nurseId, to: visit.nurseId } });
     notify(visit.nurseId, { type: 'VISIT_UPDATED', title: 'Visit updated', body: 'A visit on your schedule changed.', data: { visitId: String(visit._id) } }).catch(() => {});

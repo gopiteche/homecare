@@ -6,6 +6,7 @@ import { idParam, objectId, validate } from '../middleware/common.js';
 import { resolvePatientAccess } from '../services/accessService.js';
 import { audit, diff } from '../services/auditService.js';
 import { notify } from '../services/notificationService.js';
+import { resyncPlan } from '../services/scheduleService.js';
 import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
 import { badRequest, forbidden, notFound } from '../utils/errors.js';
 
@@ -113,6 +114,17 @@ const carePlanBody = z.object({
   interventions: z.array(z.object({ description: z.string().max(500), frequency: z.string().max(100).optional() })).max(50).optional(),
   services: z.array(z.object({ serviceId: objectId, frequency: z.string().max(100).optional(), durationMinutes: z.number().int().optional() })).max(30).optional(),
   precautions: z.array(z.string().max(300)).max(30).optional(),
+  // Repeating visits (administrators only). Times are India time.
+  schedule: z.array(z.object({
+    _id: objectId.optional(),
+    serviceId: objectId.optional(),
+    daysOfWeek: z.array(z.number().int().min(0).max(6)).min(1).max(7).transform((a) => [...new Set(a)].sort()),
+    time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM (24-hour)'),
+    durationMinutes: z.number().int().min(15).max(1440).optional(),
+    nurseId: objectId.nullable().optional(),
+    skills: z.array(z.string().max(40)).max(10).optional(),
+    active: z.boolean().optional(),
+  })).max(10).optional(),
   startDate: z.coerce.date().optional(),
   endDate: z.coerce.date().optional(),
   status: z.enum(['DRAFT', 'ACTIVE', 'ON_HOLD', 'COMPLETED']).optional(),
@@ -126,15 +138,31 @@ router.get('/care-plans', admin, validate({ query: z.object({ patientId: objectI
   res.json({ data: await CarePlan.find(f).populate('patientId', 'patientCode name').sort({ updatedAt: -1 }).limit(200) });
 });
 
+/** Visit times are an office decision: only administrators may set a plan's schedule. */
+async function checkScheduleLines(req, ctx, patientId) {
+  if (!req.body.schedule) return;
+  if (ctx.relation !== 'ADMIN') throw forbidden('Only administrators can set the visit schedule');
+  for (const line of req.body.schedule) {
+    if (line.serviceId && !(await CareService.exists({ _id: line.serviceId }))) throw badRequest('Service not found');
+    if (line.nurseId && !(await Assignment.exists({ patientId, nurseId: line.nurseId, active: true }))) throw badRequest('Choose a nurse from this patient’s care team');
+  }
+}
+
 router.post('/care-plans', validate({ body: carePlanBody }), async (req, res) => {
   const ctx = await resolvePatientAccess(req.user, req.body.patientId);
   if (!['ADMIN', 'ASSIGNED_DOCTOR'].includes(ctx.relation)) throw forbidden('Only administrators or the assigned doctor can create care plans');
+  await checkScheduleLines(req, ctx, req.body.patientId);
+  const replaced = [];
   if (req.body.status === 'ACTIVE' || !req.body.status) {
-    await CarePlan.updateMany({ patientId: req.body.patientId, status: 'ACTIVE' }, { status: 'COMPLETED', updatedBy: req.user._id });
+    replaced.push(...(await CarePlan.find({ patientId: req.body.patientId, status: 'ACTIVE' }).select('_id').lean()).map((p) => p._id));
+    await CarePlan.updateMany({ _id: { $in: replaced } }, { status: 'COMPLETED', updatedBy: req.user._id });
   }
   const plan = await CarePlan.create({ ...req.body, createdBy: req.user._id, updatedBy: req.user._id });
   await audit(req, 'CAREPLAN_CREATE', 'CarePlan', plan._id, { title: { to: plan.title } });
-  res.status(201).json({ carePlan: plan });
+  // The old plan's future visits go; the new plan's are made now.
+  for (const id of replaced) await resyncPlan(id, { userId: req.user._id });
+  const planner = await resyncPlan(plan._id, { userId: req.user._id });
+  res.status(201).json({ carePlan: plan, planner });
 });
 
 router.patch('/care-plans/:id', validate({ params: idParam, body: carePlanBody.omit({ patientId: true }).partial() }), async (req, res) => {
@@ -142,11 +170,14 @@ router.patch('/care-plans/:id', validate({ params: idParam, body: carePlanBody.o
   if (!plan) throw notFound();
   const ctx = await resolvePatientAccess(req.user, plan.patientId);
   if (!['ADMIN', 'ASSIGNED_DOCTOR'].includes(ctx.relation)) throw forbidden();
+  await checkScheduleLines(req, ctx, plan.patientId);
   const before = plan.toObject();
   Object.assign(plan, req.body, { updatedBy: req.user._id });
   await plan.save();
   await audit(req, 'CAREPLAN_UPDATE', 'CarePlan', plan._id, diff(before, req.body, ['goals', 'interventions', 'precautions']));
-  res.json({ carePlan: plan });
+  const affectsVisits = ['schedule', 'status', 'startDate', 'endDate'].some((k) => k in req.body);
+  const planner = affectsVisits ? await resyncPlan(plan._id, { userId: req.user._id }) : undefined;
+  res.json({ carePlan: plan, planner });
 });
 
 export default router;
