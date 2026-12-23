@@ -123,6 +123,34 @@ describe('family sign-in', () => {
   });
 });
 
+describe('mobile app sign-in', () => {
+  test('client "app" gets a bearer token instead of a cookie; it opens only that family', async () => {
+    const otp = await request(base).post('/api/v1/public/account/otp').send({ phone: PHONE });
+    const s = await request(base).post('/api/v1/public/account/session').send({ challengeId: otp.body.challengeId, code: otp.body.devCode, client: 'app' });
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    assert.equal(s.headers['set-cookie'], undefined, 'no cookie for the app');
+    assert.match(s.body.token, /^[\w-]+\.[\w-]+\.[\w-]+$/);
+    const app = (p) => request(base).get(`/api/v1${p}`).set('Authorization', `Bearer ${s.body.token}`);
+    const list = await app('/public/account/requests');
+    assert.equal(list.status, 200);
+    assert.ok(list.body.data.every((r) => r.reference !== ctx.other.reference));
+    assert.equal((await app('/public/account/me')).body.signedIn, true);
+  });
+
+  test('a staff access token or a forged bearer cannot open a family account', async () => {
+    const staff = await request(base).get('/api/v1/public/account/requests').set('Authorization', `Bearer ${tokens.admin}`);
+    assert.equal(staff.status, 401);
+    const forged = await request(base).get('/api/v1/public/account/requests').set('Authorization', 'Bearer forged.token.value');
+    assert.equal(forged.status, 401);
+  });
+
+  test('other client values are refused', async () => {
+    const otp = await request(base).post('/api/v1/public/account/otp').send({ phone: PHONE });
+    const s = await request(base).post('/api/v1/public/account/session').send({ challengeId: otp.body.challengeId, code: otp.body.devCode, client: 'browser' });
+    assert.equal(s.status, 400);
+  });
+});
+
 describe('bookings in the account', () => {
   test('list shows only own bookings; detail has no internal notes or medical condition', async () => {
     const list = await fam(ctx.cookie).get('/public/account/requests');

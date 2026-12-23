@@ -18,6 +18,11 @@
  * The session is a short-lived JWT in an httpOnly, SameSite=Strict cookie scoped to
  * /api/v1/public/account (the website proxies that path on its own origin). Mutations require a
  * JSON body, which a cross-site form cannot send without a CORS preflight.
+ *
+ * The mobile app sends { client: "app" } when verifying the code and gets the same JWT in the
+ * response body instead of a cookie; it keeps it in the device keychain and sends it as
+ * "Authorization: Bearer". Only tokens with the family audience are accepted here, so a staff
+ * access token cannot open a family account (or the other way round).
  */
 import { Router } from 'express';
 import jwt from 'jsonwebtoken';
@@ -49,6 +54,11 @@ const verifyLimiter = limit(15 * 60 * 1000, 20, 'Too many attempts. Please try a
 
 const maskPhone = (p) => `${p.slice(0, 2)}••••••${p.slice(-2)}`;
 
+function readBearer(req) {
+  const h = req.get('authorization') || '';
+  return h.startsWith('Bearer ') ? h.slice(7).trim() || undefined : undefined;
+}
+
 function readCookie(req) {
   for (const part of (req.headers.cookie || '').split(';')) {
     const [k, ...v] = part.trim().split('=');
@@ -59,7 +69,7 @@ function readCookie(req) {
 
 /** Requires a valid family session; sets req.familyPhone (10 digits). */
 function requireFamily(req, _res, next) {
-  const token = readCookie(req);
+  const token = readCookie(req) || readBearer(req);
   if (!token) return next(new AppError(401, 'UNAUTHORIZED', 'Please sign in with your mobile number.'));
   try {
     const claims = jwt.verify(token, env.JWT_ACCESS_SECRET, { audience: AUDIENCE, issuer: env.JWT_ISSUER, algorithms: ['HS256'] });
@@ -123,15 +133,18 @@ router.post('/public/account/otp', otpLimiter, validate({ body: z.object({ phone
 router.post(
   '/public/account/session',
   verifyLimiter,
-  validate({ body: z.object({ challengeId: z.string().min(10).max(64), code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code') }) }),
+  validate({ body: z.object({ challengeId: z.string().min(10).max(64), code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'), client: z.enum(['app']).optional() }) }),
   async (req, res) => {
     const otp = await verifyOtp({ challengeId: req.body.challengeId, code: req.body.code, purpose: 'WEBSITE_ACCOUNT' });
     const phone = otp.meta?.phone;
     if (!phone) throw badRequest('Invalid or expired code');
     const hours = env.FAMILY_SESSION_HOURS;
     const token = jwt.sign({ typ: 'family' }, env.JWT_ACCESS_SECRET, { subject: phone, audience: AUDIENCE, issuer: env.JWT_ISSUER, expiresIn: `${hours}h`, algorithm: 'HS256' });
+    const expiresAt = new Date(Date.now() + hours * 3600_000);
+    // Mobile app: token in the body (kept in the keychain), no cookie
+    if (req.body.client === 'app') return res.json({ phone: maskPhone(phone), expiresAt, token });
     res.cookie(COOKIE, token, { httpOnly: true, secure: isProd, sameSite: 'strict', path: COOKIE_PATH, maxAge: hours * 3600_000 });
-    res.json({ phone: maskPhone(phone), expiresAt: new Date(Date.now() + hours * 3600_000) });
+    res.json({ phone: maskPhone(phone), expiresAt });
   },
 );
 
