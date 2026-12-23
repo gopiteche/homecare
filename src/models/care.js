@@ -33,6 +33,8 @@ const careServiceSchema = new Schema(
       inclusions: [String],
       exclusions: [String],
       idealFor: [String],
+      // Questions families ask about this service (shown on the service page and its city pages)
+      faqs: [{ q: String, a: String, _id: false }],
       cityIds: [{ type: Schema.Types.ObjectId, ref: 'City' }], // empty = every active city
       order: { type: Number, default: 0 },
       featured: { type: Boolean, default: false },

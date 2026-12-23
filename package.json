@@ -14,6 +14,8 @@
     "seed": "node src/scripts/seed.js",
     "test": "node --test --test-concurrency=1 tests/*.test.js",
     "seed:website": "node src/scripts/seedWebsite.js",
+    "seed:blog": "node src/scripts/seedBlog.js",
+    "seed:service-faqs": "node src/scripts/seedServiceFaqs.js",
     "create-admin": "node src/scripts/createAdmin.js"
   },
   "dependencies": {

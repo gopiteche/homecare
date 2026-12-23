@@ -132,6 +132,20 @@ const testimonialSchema = new Schema(
     rating: { type: Number, min: 1, max: 5 },
     ratingVerified: { type: Boolean, default: false },
     photoId: { type: Schema.Types.ObjectId, ref: 'MediaAsset' },
+    // Optional customer video (stored privately; streamed only while published)
+    video: {
+      filename: String,
+      originalName: String,
+      mimeType: { type: String, enum: ['video/mp4', 'video/webm'] },
+      sizeBytes: Number,
+      sha256: String,
+      uploadedAt: Date,
+    },
+    videoLanguage: { type: String, enum: ['ta', 'en', 'other'], default: 'ta' },
+    // What is said in the video, for captions-free viewing, screen readers and search
+    transcript: { type: String, maxlength: 4000 },
+    // Staff checked the video shows no reports, prescriptions, diagnoses or other patients
+    videoPrivacyChecked: { type: Boolean, default: false },
     // Written permission from the customer to publish – required before approval
     consentOnFile: { type: Boolean, default: false },
     isApproved: { type: Boolean, default: false, index: true },
@@ -184,6 +198,12 @@ const blogSchema = new Schema(
     coverImageId: { type: Schema.Types.ObjectId, ref: 'MediaAsset' },
     coverImageAlt: String,
     author: String,
+    // Health articles should be checked by a qualified nurse or doctor before publishing (E-E-A-T)
+    language: { type: String, enum: ['en', 'ta'], default: 'en' },
+    reviewedBy: String, // e.g. "Dr. A. Kumar, MBBS" – a real, consenting reviewer only
+    reviewedAt: Date,
+    // Services this guide relates to (linked from the article for readers and search engines)
+    serviceIds: [{ type: Schema.Types.ObjectId, ref: 'CareService' }],
     tags: [String],
     status: { type: String, enum: ['DRAFT', 'PUBLISHED'], default: 'DRAFT', index: true },
     publishedAt: Date,

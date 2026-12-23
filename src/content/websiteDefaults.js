@@ -6,9 +6,9 @@
  */
 export const WEBSITE_CONTENT_DEFAULTS = Object.freeze({
   "hero": {
-    "title": "Professional Nursing Care,",
+    "title": "Home Nursing Services,",
     "highlight": "Right at Your Home.",
-    "subtitle": "Compassionate, reliable and professional home nursing services to support your loved ones with quality healthcare at home.",
+    "subtitle": "Compassionate home nurses, elderly care, patient attendants and post-surgery care for your loved ones – across Tamil Nadu.",
     "badge": "Booking requests reviewed by a care coordinator",
     "imageId": "",
     "imageAlt": ""

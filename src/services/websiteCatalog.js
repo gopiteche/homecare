@@ -52,6 +52,7 @@ export function publicService(s, packages = [], cityId = null) {
     inclusions: w.inclusions || [],
     exclusions: w.exclusions || [],
     idealFor: w.idealFor || [],
+    faqs: (w.faqs || []).filter((f) => f.q && f.a).map((f) => ({ q: f.q, a: f.a })),
     cityIds: (w.cityIds || []).map(String),
     featured: !!w.featured,
     order: w.order ?? 0,

@@ -27,6 +27,7 @@ import { logger } from '../config/logger.js';
 import { websiteContent } from './websiteContent.js';
 import { label, STATUS_PUBLIC_MESSAGE } from '../services/bookingStatus.js';
 import { alertStaff, notifyCustomer } from '../services/websiteNotifications.js';
+import { streamVideo } from '../services/testimonialVideo.js';
 import {
   PUBLIC_NURSE_FILTER,
   activePackages,
@@ -359,8 +360,16 @@ function publicTestimonial(t) {
     content: t.content,
     rating: t.ratingVerified ? t.rating ?? null : null,
     photo: t.photoId ? { url: mediaUrl(t.photoId), alt: `Photo of ${t.name}` } : null,
+    video: t.video?.filename && t.videoPrivacyChecked ? { url: `/api/v1/public/testimonials/${t._id}/video?v=${(t.video.sha256 || '').slice(0, 10)}`, type: t.video.mimeType, language: t.videoLanguage || 'ta' } : null,
+    transcript: t.video?.filename && t.videoPrivacyChecked ? t.transcript || '' : '',
   };
 }
+
+router.get('/public/testimonials/:id/video', async (req, res) => {
+  if (!isId(req.params.id)) throw notFound();
+  const t = await Testimonial.findOne({ _id: req.params.id, isApproved: true, consentOnFile: true, videoPrivacyChecked: true });
+  if (!t?.video?.filename || !(await streamVideo(req, res, t.video, { cacheSeconds: 86400 }))) throw notFound();
+});
 
 router.get('/public/testimonials', validate({ query: z.object({ cityId: objectId.optional() }) }), async (req, res) => {
   const f = { isApproved: true, consentOnFile: true };
@@ -376,12 +385,21 @@ const publicPost = (p, full = false) => ({
   slug: p.slug,
   excerpt: p.excerpt || '',
   author: p.author || null,
+  language: p.language || 'en',
+  reviewedBy: p.reviewedBy || null,
+  reviewedAt: p.reviewedBy ? p.reviewedAt || null : null,
   tags: p.tags || [],
   publishedAt: p.publishedAt,
   updatedAt: p.updatedAt,
   cover: p.coverImageId ? { url: mediaUrl(p.coverImageId), alt: p.coverImageAlt || '' } : null,
   seo: p.seo || {},
-  ...(full ? { body: p.body } : {}),
+  ...(full
+    ? {
+        body: p.body,
+        // Only services that are live on the website
+        services: (p.serviceIds || []).filter((s) => s?.website?.slug && s.website.show !== false && s.active !== false).map((s) => ({ name: s.name, slug: s.website.slug })),
+      }
+    : {}),
 });
 
 router.get('/public/blog', async (_req, res) => {
@@ -391,10 +409,14 @@ router.get('/public/blog', async (_req, res) => {
 });
 
 router.get('/public/blog/:slug', async (req, res) => {
-  const p = await BlogPost.findOne({ slug: String(req.params.slug).toLowerCase(), status: 'PUBLISHED' });
+  const p = await BlogPost.findOne({ slug: String(req.params.slug).toLowerCase(), status: 'PUBLISHED' }).populate('serviceIds', 'name active website.slug website.show');
   if (!p) throw notFound('Article not found');
+  // "More care guides": others sharing a tag first, then the newest
+  const others = await BlogPost.find({ status: 'PUBLISHED', _id: { $ne: p._id } }).sort({ publishedAt: -1 }).limit(30);
+  const shared = (o) => (o.tags || []).filter((t) => (p.tags || []).includes(t)).length;
+  const related = others.map((o, i) => ({ o, score: shared(o) * 100 - i })).sort((a, b) => b.score - a.score).slice(0, 3).map(({ o }) => publicPost(o));
   cache(res);
-  res.json({ post: publicPost(p, true) });
+  res.json({ post: publicPost(p, true), related });
 });
 
 router.get('/public/media/:id', async (req, res) => {

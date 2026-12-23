@@ -4,8 +4,9 @@
  * Mounted at /api/v1/admin/website behind requireAuth; each route checks an admin permission
  * (see middleware/adminAccess.js).
  */
-import { createHash } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
 import multer from 'multer';
@@ -31,6 +32,7 @@ import { audit, diff } from '../services/auditService.js';
 import { revokeAllSessions } from '../services/tokenService.js';
 import { BOOKING_STATUS } from '../services/bookingStatus.js';
 import { estimateFor, slugify } from '../services/websiteCatalog.js';
+import { VIDEO_DIR, sniffVideo, streamVideo, videoPath } from '../services/testimonialVideo.js';
 import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { hashPassword, passwordSchema } from './auth.js';
@@ -309,6 +311,9 @@ const testimonialBody = z.object({
   rating: z.number().int().min(1).max(5).nullable().optional(),
   ratingVerified: z.boolean().optional(),
   photoId: optId,
+  videoLanguage: z.enum(['ta', 'en', 'other']).optional(),
+  transcript: optStr(4000),
+  videoPrivacyChecked: z.boolean().optional(),
   consentOnFile: z.boolean().optional(),
   isApproved: z.boolean().optional(),
   order: z.number().int().min(0).max(1000).optional(),
@@ -323,8 +328,81 @@ crud('/testimonials', Testimonial, {
     const approved = b.isApproved ?? doc?.isApproved;
     const consent = b.consentOnFile ?? doc?.consentOnFile;
     if (approved && !consent) throw badRequest('Validation failed', [{ path: 'consentOnFile', message: 'Record the customer’s written permission before publishing' }]);
+    const privacy = b.videoPrivacyChecked ?? doc?.videoPrivacyChecked;
+    if (approved && doc?.video?.filename && !privacy)
+      throw badRequest('Validation failed', [{ path: 'videoPrivacyChecked', message: 'Watch the video and confirm it shows no medical reports, prescriptions or other patients before publishing' }]);
     return doc ? b : { ...b, createdBy: req.user._id };
   },
+  beforeDelete: async (doc) => {
+    if (doc.video?.filename) await unlink(videoPath(doc.video.filename)).catch(() => {});
+  },
+});
+
+/* Customer video for a testimonial: written to disk (not memory), type checked from its bytes. */
+const videoUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      const dir = path.join(VIDEO_DIR(), 'incoming');
+      mkdir(dir, { recursive: true }).then(() => cb(null, dir), cb);
+    },
+    filename: (_req, _file, cb) => cb(null, `${randomUUID()}.part`),
+  }),
+  limits: { fileSize: env.TESTIMONIAL_VIDEO_MAX_MB * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => (/\.(mp4|m4v|mov|webm)$/i.test(file.originalname || '') ? cb(null, true) : cb(badRequest('Upload an MP4, MOV or WebM video'))),
+});
+
+const sha256File = (file) =>
+  new Promise((resolve, reject) => {
+    const h = createHash('sha256');
+    createReadStream(file).on('data', (c) => h.update(c)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+  });
+
+router.post('/testimonials/:id/video', requirePermission('content'), validate({ params: idParam }), (req, res, next) => {
+  videoUpload.single('file')(req, res, (err) => {
+    if (err?.code === 'LIMIT_FILE_SIZE') return next(badRequest(`Videos can be at most ${env.TESTIMONIAL_VIDEO_MAX_MB} MB. Trim it or record at 720p.`));
+    return next(err);
+  });
+}, async (req, res) => {
+  const tmp = req.file?.path;
+  try {
+    if (!tmp) throw badRequest('Choose a video to upload');
+    const doc = await Testimonial.findById(req.params.id);
+    if (!doc) throw notFound();
+    const info = await sniffVideo(tmp);
+    if (!info) throw badRequest('The file is not a valid MP4, MOV or WebM video');
+    const sha256 = await sha256File(tmp);
+    const filename = `${doc._id}-${randomUUID().slice(0, 8)}.${info.ext}`;
+    await rename(tmp, videoPath(filename));
+    const old = doc.video?.filename;
+    const wasPublished = doc.isApproved;
+    doc.video = { filename, originalName: clean(path.basename(req.file.originalname || '')).slice(0, 120), mimeType: info.type, sizeBytes: req.file.size, sha256, uploadedAt: new Date() };
+    // A new video has to be watched and approved again before it goes live
+    doc.videoPrivacyChecked = false;
+    doc.isApproved = false;
+    await doc.save();
+    if (old && old !== filename) await unlink(videoPath(old)).catch(() => {});
+    await audit(req, 'TESTIMONIAL_VIDEO_UPLOAD', 'TESTIMONIAL', doc._id, { video: { from: old || null, to: doc.video.originalName } });
+    res.status(201).json({ data: doc, unpublished: wasPublished });
+  } finally {
+    if (tmp) await unlink(tmp).catch(() => {});
+  }
+});
+
+router.get('/testimonials/:id/video', requirePermission('content'), validate({ params: idParam }), async (req, res) => {
+  const doc = await Testimonial.findById(req.params.id);
+  if (!doc?.video?.filename || !(await streamVideo(req, res, doc.video, { isPublic: false }))) throw notFound('No video uploaded');
+});
+
+router.delete('/testimonials/:id/video', requirePermission('content'), validate({ params: idParam }), async (req, res) => {
+  const doc = await Testimonial.findById(req.params.id);
+  if (!doc) throw notFound();
+  const old = doc.video?.filename;
+  doc.video = undefined;
+  doc.videoPrivacyChecked = false;
+  await doc.save();
+  if (old) await unlink(videoPath(old)).catch(() => {});
+  await audit(req, 'TESTIMONIAL_VIDEO_DELETE', 'TESTIMONIAL', doc._id, { video: { from: old, to: null } });
+  res.json({ data: doc });
 });
 
 /* ------------------------------------------------------------------ images */
@@ -443,6 +521,7 @@ const serviceWebsiteBody = z
     inclusions: strList(160, 20),
     exclusions: strList(160, 20),
     idealFor: strList(160, 12),
+    faqs: z.array(faq).max(12),
     cityIds: ids,
     order: z.number().int().min(0).max(1000),
     featured: z.boolean(),
@@ -473,6 +552,10 @@ const blogBody = z.object({
   coverImageId: optId,
   coverImageAlt: optStr(200),
   author: optStr(80),
+  language: z.enum(['en', 'ta']).optional(),
+  reviewedBy: optStr(120),
+  reviewedAt: z.union([z.coerce.date(), z.literal(''), z.null()]).optional().transform((v) => v || null),
+  serviceIds: ids.optional(),
   tags: strList(40, 10).optional(),
   status: z.enum(['DRAFT', 'PUBLISHED']).optional(),
   seo: seo.optional(),

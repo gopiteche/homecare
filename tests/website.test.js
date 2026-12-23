@@ -392,6 +392,77 @@ describe('website: nurses, testimonials, media, roles', () => {
     assert.equal(pubList.body.data[0].city, 'Chennai');
   });
 
+  test('testimonial videos: real type checked, private until published with the privacy check, range streaming', async () => {
+    const auth = (r) => r.set('Authorization', `Bearer ${tokens.admin}`);
+    const t = await as('admin').post('/admin/website/testimonials', { name: 'S. Meena', content: 'The nurse cared for my mother like family.', consentOnFile: true, isApproved: true, transcript: 'Amma was well looked after.' });
+    assert.equal(t.status, 201, JSON.stringify(t.body));
+    const id = t.body.data._id;
+    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(2000, 7)]);
+    // Wrong bytes behind a .mp4 name are refused
+    const fake = await auth(request(base).post(`/api/v1/admin/website/testimonials/${id}/video`)).attach('file', Buffer.from('<html>not a video</html>'), { filename: 'x.mp4', contentType: 'video/mp4' });
+    assert.equal(fake.status, 400, JSON.stringify(fake.body));
+    const up = await auth(request(base).post(`/api/v1/admin/website/testimonials/${id}/video`)).attach('file', mp4, { filename: 'meena.mp4', contentType: 'video/mp4' });
+    assert.equal(up.status, 201, JSON.stringify(up.body));
+    assert.equal(up.body.unpublished, true); // a new video goes back to draft
+    assert.equal(up.body.data.video.mimeType, 'video/mp4');
+    // Admin preview works; the public cannot reach it while unpublished
+    assert.equal((await auth(request(base).get(`/api/v1/admin/website/testimonials/${id}/video`))).status, 200);
+    assert.equal((await pub.get(`/public/testimonials/${id}/video`)).status, 404);
+    // Publishing needs the privacy check
+    const noCheck = await as('admin').patch(`/admin/website/testimonials/${id}`, { isApproved: true });
+    assert.equal(noCheck.status, 400);
+    assert.equal((await as('admin').patch(`/admin/website/testimonials/${id}`, { isApproved: true, videoPrivacyChecked: true })).status, 200);
+    const item = (await pub.get('/public/testimonials')).body.data.find((x) => x._id === id);
+    assert.ok(item.video?.url, JSON.stringify(item));
+    assert.equal(item.transcript, 'Amma was well looked after.');
+    assert.ok(!JSON.stringify(item).includes('meena.mp4')); // no stored file names
+    const part = await request(base).get(item.video.url).set('Range', 'bytes=0-99');
+    assert.equal(part.status, 206);
+    assert.equal(part.headers['content-range'], `bytes 0-99/${mp4.length}`);
+    assert.equal(part.headers['content-type'], 'video/mp4');
+    // Removing the video keeps the written testimonial
+    assert.equal((await auth(request(base).delete(`/api/v1/admin/website/testimonials/${id}/video`))).status, 200);
+    assert.equal((await pub.get(`/public/testimonials/${id}/video`)).status, 404);
+    assert.equal((await pub.get('/public/testimonials')).body.data.find((x) => x._id === id).video, null);
+    assert.equal((await auth(request(base).delete(`/api/v1/admin/website/testimonials/${id}`))).status, 200);
+  });
+
+  test('care guides: seeded as drafts; published posts show reviewer, related services and more guides', async () => {
+    const { seedBlog, ARTICLES } = await import('../src/scripts/seedBlog.js');
+    const first = await seedBlog();
+    assert.equal(first.created, ARTICLES.length);
+    assert.equal((await seedBlog()).created, 0); // idempotent
+    assert.equal((await pub.get('/public/blog')).body.data.length, 0); // drafts are not public
+    const list = (await as('admin').get('/admin/website/blog')).body.data;
+    const a = list.find((p) => p.slug === ARTICLES[0].slug);
+    const b = list.find((p) => p.slug === ARTICLES[1].slug);
+    const svc = (await as('admin').get('/admin/website/services')).body.data.find((s) => s.website?.slug);
+    const upd = await as('admin').patch(`/admin/website/blog/${a._id}`, { status: 'PUBLISHED', reviewedBy: 'S. Priya, B.Sc Nursing', reviewedAt: '2026-12-01', serviceIds: [svc._id] });
+    assert.equal(upd.status, 200, JSON.stringify(upd.body));
+    await as('admin').patch(`/admin/website/blog/${b._id}`, { status: 'PUBLISHED' });
+    const one = await pub.get(`/public/blog/${a.slug}`);
+    assert.equal(one.status, 200);
+    assert.equal(one.body.post.reviewedBy, 'S. Priya, B.Sc Nursing');
+    assert.deepEqual(one.body.post.services, [{ name: svc.name, slug: svc.website.slug }]);
+    assert.deepEqual(one.body.related.map((r) => r.slug), [b.slug]);
+    assert.equal((await pub.get('/public/blog')).body.data.length, 2);
+    // Clean up for later tests
+    for (const p of list) await request(base).delete(`/api/v1/admin/website/blog/${p._id}`).set('Authorization', `Bearer ${tokens.admin}`);
+  });
+
+  test('service FAQs: editable in admin, shown publicly, seed never overwrites edits', async () => {
+    const svc = (await as('admin').get('/admin/website/services')).body.data.find((s) => s.website?.slug);
+    const upd = await as('admin').patch(`/admin/website/services/${svc._id}`, { faqs: [{ q: 'Can a nurse visit on Sundays?', a: 'Ask the coordinator when you book.' }] });
+    assert.equal(upd.status, 200, JSON.stringify(upd.body));
+    const one = (await pub.get(`/public/services/${svc.website.slug}`)).body.service;
+    assert.deepEqual(one.faqs, [{ q: 'Can a nurse visit on Sundays?', a: 'Ask the coordinator when you book.' }]);
+    const { seedServiceFaqs } = await import('../src/scripts/seedServiceFaqs.js');
+    await seedServiceFaqs();
+    assert.equal((await pub.get(`/public/services/${svc.website.slug}`)).body.service.faqs.length, 1); // kept
+    const bad = await as('admin').patch(`/admin/website/services/${svc._id}`, { faqs: [{ q: 'x', a: '' }] });
+    assert.equal(bad.status, 400);
+  });
+
   test('image upload checks the real file type; images are served publicly', async () => {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEUlEQVR42mP8z8AARMQBxlEFAEbNA/0Pqp8kAAAAAElFTkSuQmCC', 'base64');
     const up = await request(base).post('/api/v1/admin/website/media').set('Authorization', `Bearer ${tokens.admin}`).field('alt', 'Nurse with patient').attach('file', png, { filename: 'a.png', contentType: 'image/png' });

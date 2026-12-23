@@ -83,6 +83,7 @@ const schema = z.object({
   PUBLIC_SITE_URL: z.string().default('http://localhost:3000'),
   ADMIN_PORTAL_URL: z.string().default('http://localhost:5173'),
   PUBLIC_MEDIA_MAX_MB: z.coerce.number().default(3),
+  TESTIMONIAL_VIDEO_MAX_MB: z.coerce.number().default(80),
   // Online payments for website bookings: none | razorpay | test (test = simulated checkout, development only)
   PAYMENT_PROVIDER: z.enum(['none', 'razorpay', 'test']).default('none'),
   RAZORPAY_KEY_ID: z.string().default(''),
