@@ -26,6 +26,8 @@ import websiteContentRoutes from './routes/websiteContent.js';
 import websiteAdminRoutes from './routes/websiteAdmin.js';
 import { adminCareers, publicCareers } from './routes/careers.js';
 import { limitedAdminGuard } from './middleware/adminAccess.js';
+import adminPlatformRoutes from './routes/adminPlatform.js';
+import { actionGuard } from './middleware/actionPolicy.js';
 
 export function createApp() {
   const app = express();
@@ -56,6 +58,7 @@ export function createApp() {
   // Everything below requires a valid access token
   v1.use(requireAuth);
   v1.use(limitedAdminGuard); // website-only admin roles never reach clinical routes
+  v1.use(actionGuard); // admin actions checked against Settings → Admin permissions
   v1.use('/me', meRoutes);
   v1.use('/users', userRoutes);
   v1.use('/patients', patientRoutes);
@@ -69,6 +72,7 @@ export function createApp() {
   v1.use('/admin/website-content', websiteContentRoutes);
   v1.use('/admin/website/careers', adminCareers);
   v1.use('/admin/website', websiteAdminRoutes);
+  v1.use('/admin', adminPlatformRoutes); // rules, permissions, staff phones
   v1.use('/admin', adminRouter);
   v1.use('/', fileRoutes);
   app.use('/api/v1', v1);

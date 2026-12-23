@@ -103,6 +103,18 @@ const assessmentSchema = new Schema(
         reason: String,
       },
     ],
+    // Daily case sheet (long shifts): further vitals rounds, fluid balance and the handover note
+    vitalsLog: [vitalsSchema], // readings after the first; the first stays in `vitals`
+    intakeOutput: {
+      oralMl: { type: Number, min: 0, max: 20000 },
+      ivMl: { type: Number, min: 0, max: 20000 },
+      feedMl: { type: Number, min: 0, max: 20000 }, // tube feeds
+      urineMl: { type: Number, min: 0, max: 20000 },
+      drainMl: { type: Number, min: 0, max: 20000 },
+      stools: { type: Number, min: 0, max: 30 },
+      vomitEpisodes: { type: Number, min: 0, max: 30 },
+    },
+    handoverNote: String, // for the next nurse on the care team; never shown to patient/family
     updatedAt: Date,
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
@@ -128,10 +140,20 @@ const visitSchema = new Schema(
     summaryApproved: { type: Boolean, default: false },
     cancellation: { reason: String, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date },
     billed: { type: Boolean, default: false },
+    // Automatic reminders already sent for this visit (so each goes out once)
+    alerts: { lateAt: Date, checkoutReminderAt: Date },
+    // Patient or family rating after the visit (visible to admins; the nurse sees only averages)
+    feedback: {
+      rating: { type: Number, min: 1, max: 5 },
+      comment: { type: String, maxlength: 500 },
+      at: Date,
+      by: { type: Schema.Types.ObjectId, ref: 'User' },
+    },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true },
 );
 visitSchema.index({ nurseId: 1, scheduledStart: 1 });
+visitSchema.index({ status: 1, scheduledStart: 1 });
 
 export const Visit = mongoose.model('Visit', visitSchema);

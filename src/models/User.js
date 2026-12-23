@@ -81,6 +81,8 @@ const userSchema = new Schema(
     // Admin sub-role; unset on an ADMIN account means Super Admin (existing admins keep full access)
     adminRole: { type: String, enum: ['SUPER_ADMIN', 'ADMIN', 'BOOKING_COORDINATOR', 'NURSE_MANAGER', 'CONTENT_MANAGER'] },
     mfaEnabled: { type: Boolean, default: false },
+    // Screen language for staff apps (English or Tamil).
+    preferredLanguage: { type: String, enum: ['en', 'ta'], default: 'en' },
     emailVerified: { type: Boolean, default: false },
     mobileVerified: { type: Boolean, default: false },
     failedLoginCount: { type: Number, default: 0, select: false },

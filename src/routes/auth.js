@@ -6,6 +6,7 @@ import { Otp, Session, User } from '../models/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { authLimiter, idParam, otpLimiter, refreshLimiter, validate } from '../middleware/common.js';
 import { asActor, audit } from '../services/auditService.js';
+import { registerDevice } from '../services/deviceService.js';
 import { issueOtp, verifyOtp } from '../services/otpService.js';
 import { createSession, revokeAllSessions, revokeSession, rotateRefreshToken } from '../services/tokenService.js';
 import { ACCOUNT_STATUS } from '../utils/constants.js';
@@ -69,11 +70,12 @@ function sendTokens(req, res, body) {
 const clearRtCookie = (res) => res.clearCookie(RT_COOKIE, { path: '/api/v1/auth' });
 
 async function issueTokens(req, res, user, device) {
+  const registered = await registerDevice(user, device, req.ip); // throws for a blocked phone
   const { accessToken, refreshToken, session } = await createSession(user, ctxFrom(req, device));
   user.lastLoginAt = new Date();
   await User.updateOne({ _id: user._id }, { lastLoginAt: user.lastLoginAt, failedLoginCount: 0, $unset: { lockUntil: 1 } });
   await audit(asActor(req, user), 'LOGIN', 'Session', session._id, undefined, { platform: device?.platform });
-  sendTokens(req, res, { accessToken, refreshToken, sessionId: session._id, user: user.toSafeJSON() });
+  sendTokens(req, res, { accessToken, refreshToken, sessionId: session._id, user: user.toSafeJSON(), device: registered ? { status: registered.status } : undefined });
 }
 
 /**

@@ -10,6 +10,8 @@ import { idParam, objectId, validate } from '../middleware/common.js';
 import { audit } from '../services/auditService.js';
 import { notify } from '../services/notificationService.js';
 import { onlineUserIds } from '../services/realtime.js';
+import { attentionItems } from '../services/automationService.js';
+import { istDay, istMonth, leaveBalance, leaveConflicts, leaveDate, monthBounds, monthReport, todaySnapshot } from '../services/workforceService.js';
 import { sendWebsiteMessage } from '../services/messagingService.js';
 import { ACCOUNT_STATUS, CONSULT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
@@ -310,6 +312,115 @@ adminRouter.get(
   },
 );
 
+/* ---------- attendance report (worked out from check-ins and approved leave) */
+
+const DAY_CODE = { PRESENT: 'P', LATE: 'L', LEAVE: 'LV', ABSENT: 'A', SCHEDULED: 'S', OFF: '-' };
+
+adminRouter.get(
+  '/attendance/report',
+  validate({ query: z.object({ month: attendanceMonth.optional() }) }),
+  async (req, res) => {
+    const report = await monthReport(req.query.month || istMonth());
+    res.json({
+      month: report.month,
+      days: report.days,
+      today: istDay(new Date()),
+      policy: report.policy,
+      nurses: report.nurses.map((n) => ({
+        nurse: n.nurse,
+        totals: n.totals,
+        days: n.days.map((d) => ({ date: d.date, status: d.status, minutes: d.minutes, lateMinutes: d.lateMinutes, leaveType: d.leaveType, visits: d.visits, missed: d.missed, firstIn: d.firstIn, lastOut: d.lastOut })),
+      })),
+    });
+  },
+);
+
+adminRouter.get('/attendance/today', async (_req, res) => {
+  res.json(await todaySnapshot());
+});
+
+adminRouter.get(
+  '/attendance/nurse/:id',
+  validate({ params: idParam, query: z.object({ month: attendanceMonth.optional() }) }),
+  async (req, res) => {
+    const month = req.query.month || istMonth();
+    const nurse = await User.findOne({ _id: req.params.id, role: ROLES.NURSE }).select('name employeeId phone email status').lean();
+    if (!nurse) throw notFound('Nurse not found');
+    const { from, to } = selectedMonth(month); // leave is stored as calendar dates
+    const ist = monthBounds(month);
+    const [report, balance, visits, leaves] = await Promise.all([
+      monthReport(month, { nurseIds: [nurse._id] }),
+      leaveBalance(nurse._id, Number(month.slice(0, 4))),
+      Visit.find({ nurseId: nurse._id, scheduledStart: { $gte: ist.from, $lt: ist.to } })
+        .sort({ scheduledStart: 1 }).limit(1000)
+        .select('scheduledStart scheduledEnd status checkIn.at checkOut.at patientId serviceId feedback assessment.vitals assessment.isDraft summary')
+        .populate('patientId', 'patientCode name').populate('serviceId', 'name').lean(),
+      LeaveRequest.find({ nurseId: nurse._id, startDate: { $lt: to }, endDate: { $gte: from } }).sort({ startDate: -1 }).lean(),
+    ]);
+    const mine = report.nurses[0];
+    res.json({
+      month,
+      nurse,
+      policy: report.policy,
+      days: mine.days,
+      totals: mine.totals,
+      leaveBalance: balance,
+      leaves,
+      visits: visits.map((v) => ({
+        _id: v._id,
+        date: istDay(v.scheduledStart),
+        scheduledStart: v.scheduledStart,
+        scheduledEnd: v.scheduledEnd,
+        status: v.status,
+        checkInAt: v.checkIn?.at,
+        checkOutAt: v.checkOut?.at,
+        lateMinutes: v.checkIn?.at ? Math.round((new Date(v.checkIn.at) - new Date(v.scheduledStart)) / 60000) : null,
+        minutes: v.checkIn?.at && v.checkOut?.at ? Math.round((new Date(v.checkOut.at) - new Date(v.checkIn.at)) / 60000) : null,
+        patient: v.patientId ? { _id: v.patientId._id, patientCode: v.patientId.patientCode, name: v.patientId.name } : null,
+        service: v.serviceId?.name,
+        caseSheet: v.status === 'COMPLETED' ? (v.assessment?.vitals ? 'COMPLETE' : 'NO_VITALS') : v.status === 'STARTED' ? 'IN_PROGRESS' : null,
+        feedback: v.feedback?.rating ? { rating: v.feedback.rating, comment: v.feedback.comment } : null,
+      })),
+    });
+  },
+);
+
+adminRouter.get(
+  '/attendance/export',
+  validate({ query: z.object({ month: attendanceMonth, format: z.enum(['csv', 'xlsx']).default('xlsx') }) }),
+  async (req, res) => {
+    const report = await monthReport(req.query.month);
+    const columns = ['Nurse', 'Employee ID', 'Days worked', 'Late days', 'Absent days', 'Leave days', 'Hours worked', 'Visits completed', 'Visits missed', 'On time %', 'Case sheets %', 'Patients served', 'Rating', ...report.days.map((d) => d.slice(8))];
+    const rows = report.nurses.map((n) => [
+      [n.nurse.name?.first, n.nurse.name?.last].filter(Boolean).join(' '), n.nurse.employeeId, n.totals.daysWorked, n.totals.lateDays, n.totals.absentDays, n.totals.leaveDays, n.totals.hoursWorked,
+      n.totals.visitsCompleted, n.totals.visitsMissed, n.totals.onTimeRate, n.totals.caseSheetRate, n.totals.patientsServed, n.totals.rating,
+      ...n.days.map((d) => DAY_CODE[d.status]),
+    ]);
+    const name = `attendance_${report.month}`;
+    await audit(req, 'REPORT_EXPORT', 'Report', 'attendance', undefined, { format: req.query.format, rows: rows.length, month: report.month });
+    if (req.query.format === 'csv') {
+      res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}.csv"` });
+      return res.send([columns, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'));
+    }
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(`Attendance ${report.month}`);
+    ws.addRow(columns).font = { bold: true };
+    rows.forEach((r) => ws.addRow(r.map((c) => (typeof c === 'string' && /^[=+\-@]/.test(c) ? `'${c}` : c))));
+    ws.columns.forEach((c, i) => { c.width = i < 2 ? 22 : i < 13 ? 12 : 4; });
+    ws.addRow([]);
+    ws.addRow(['Key: P present · L late · LV leave · A absent · S scheduled · - off']);
+    res.set({ 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${name}.xlsx"` });
+    await wb.xlsx.write(res);
+    res.end();
+  },
+);
+
+/** What needs an administrator now: late check-ins, missed visits, leave to review or cover, low ratings. */
+adminRouter.get('/attention', async (_req, res) => {
+  const items = await attentionItems();
+  res.json({ items, counts: { high: items.filter((i) => i.severity === 'high').length, total: items.length } });
+});
+
 adminRouter.get(
   '/leaves',
   validate({ query: z.object({ month: attendanceMonth, status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED']).optional(), nurseId: objectId.optional() }) }),
@@ -318,7 +429,13 @@ adminRouter.get(
     const filter = { startDate: { $lt: to }, endDate: { $gte: from } };
     if (req.query.status) filter.status = req.query.status;
     if (req.query.nurseId) filter.nurseId = req.query.nurseId;
-    const data = await LeaveRequest.find(filter).sort({ startDate: -1 }).limit(1000).populate('nurseId', 'name employeeId').populate('reviewedBy', 'name');
+    const rows = await LeaveRequest.find(filter).sort({ startDate: -1 }).limit(1000).populate('nurseId', 'name employeeId').populate('reviewedBy', 'name');
+    // Visits that fall inside open or approved leave need another nurse
+    const data = await Promise.all(rows.map(async (l) => {
+      const out = l.toObject();
+      if (['PENDING', 'APPROVED'].includes(l.status) && l.endDate >= new Date()) out.conflicts = (await leaveConflicts(l)).length;
+      return out;
+    }));
     res.json({ data });
   },
 );
@@ -347,7 +464,15 @@ adminRouter.patch(
     ).populate('nurseId', 'name employeeId').populate('reviewedBy', 'name');
     if (!updated) throw conflict('Leave request has already been reviewed');
     await audit(req, `LEAVE_${req.body.status}`, 'LeaveRequest', updated._id, { status: { from: 'PENDING', to: updated.status } });
-    res.json({ leave: updated });
+    const approved = updated.status === 'APPROVED';
+    notify(updated.nurseId._id, {
+      type: approved ? 'LEAVE_APPROVED' : 'LEAVE_REJECTED',
+      title: approved ? 'Leave approved' : 'Leave not approved',
+      body: `${leaveDate(updated.startDate)} to ${leaveDate(updated.endDate)}${updated.reviewNote ? ` · ${updated.reviewNote}` : ''}`,
+      data: { leaveId: String(updated._id) },
+    }).catch(() => {});
+    const conflicts = approved ? await leaveConflicts(updated) : [];
+    res.json({ leave: updated, conflicts });
   },
 );
 
@@ -437,7 +562,6 @@ const SETTINGS_SCHEMA = z.object({
   organizationName: z.string().max(120).optional(),
   supportPhone: z.string().max(20).optional(),
   currency: z.string().length(3).optional(),
-  missedVisitGraceHours: z.number().min(0).max(24).optional(),
   requireOtpForStaff: z.boolean().optional(),
   // Where the team is told about new website requests (private: not part of the public "website" setting)
   bookingAlerts: z

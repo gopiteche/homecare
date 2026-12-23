@@ -24,6 +24,8 @@ export async function seed({ reset = true, password = process.env.SEED_PASSWORD 
   const mk = (o) => User.create({ passwordHash, status: 'ACTIVE', ...o });
 
   const admin = await mk({ role: ROLES.ADMIN, email: 'admin@homecare.test', mobile: '+919000000001', name: { first: 'Asha', last: 'Admin' }, employeeId: 'ADM-001' });
+  // An ordinary Admin (not Super Admin), for checking permission limits. Fake test account.
+  const admin2 = await mk({ role: ROLES.ADMIN, adminRole: 'ADMIN', email: 'admin2@homecare.test', mobile: '+919000000002', name: { first: 'Bala', last: 'Admin' }, employeeId: 'ADM-002' });
   const nurse1 = await mk({
     role: ROLES.NURSE, email: 'nurse1@homecare.test', mobile: '+919000000011', name: { first: 'Priya', last: 'Raman' }, employeeId: 'NUR-001',
     professional: { registrationNumber: 'TNNMC-12345', registrationCouncil: 'Tamil Nadu Nurses & Midwives Council', qualifications: [{ title: 'B.Sc Nursing', institution: 'Madras Medical College', year: 2016 }], specializations: ['Geriatric care', 'Wound care'], verificationStatus: 'VERIFIED', languages: ['Tamil', 'English'] },
@@ -102,13 +104,15 @@ export async function seed({ reset = true, password = process.env.SEED_PASSWORD 
     { patientId: p1._id, nurseId: nurse1._id, serviceId: svcWound._id, carePlanId: plan._id, scheduledStart: new Date(today(9).getTime() + 2 * 86400000), scheduledEnd: new Date(today(9, 45).getTime() + 2 * 86400000), createdBy: admin._id },
   ]);
 
-  return { admin, nurse1, nurse2, doctor1, doctor2, patientUser, caregiver, patients: [p1, p2, p3], password };
+  return { admin, admin2, nurse1, nurse2, doctor1, doctor2, patientUser, caregiver, patients: [p1, p2, p3], password };
 }
 
 if (process.argv[1]?.endsWith('seed.js')) {
   await connectDb(env.MONGODB_URI);
   const r = await seed();
+  const { runMigrations } = await import('../migrations/runner.js');
+  await runMigrations({ log: (m) => console.log(m) });
   console.log(`Seeded. Password for all accounts: ${r.password}`);
-  console.log('admin@homecare.test, nurse1@homecare.test, nurse2@homecare.test, doctor1@homecare.test, doctor2@homecare.test, patient1@homecare.test, family1@homecare.test');
+  console.log('admin@homecare.test (Super Admin), admin2@homecare.test (Admin), nurse1@homecare.test, nurse2@homecare.test, doctor1@homecare.test, doctor2@homecare.test, patient1@homecare.test, family1@homecare.test');
   await disconnectDb();
 }

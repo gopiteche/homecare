@@ -2,6 +2,7 @@ import { logger } from './config/logger.js';
 import { sweepExpiredRings } from './services/consultationService.js';
 import { backfillWhen, markNoShows, sendReminders } from './services/bookingService.js';
 import { markMissedVisits } from './routes/visits.js';
+import { runDailyDigest, runVisitAlerts } from './services/automationService.js';
 import { Consultation } from './models/index.js';
 import { CONSULT_STATUS } from './utils/constants.js';
 
@@ -24,6 +25,16 @@ export function startJobs() {
   every(10 * 60_000, 'missed-visits', async () => {
     const r = await markMissedVisits();
     if (r.modifiedCount) logger.info({ count: r.modifiedCount }, 'Visits marked missed');
+  });
+  // Late check-ins and overdue checkouts: nurse and administrators are told once per visit.
+  every(5 * 60_000, 'visit-alerts', async () => {
+    const r = await runVisitAlerts();
+    if (r.late || r.overdue) logger.info(r, 'Visit alerts sent');
+  });
+  // One attendance summary for administrators each evening (after 8 pm IST).
+  every(10 * 60_000, 'daily-digest', async () => {
+    const r = await runDailyDigest();
+    if (r) logger.info(r, 'Daily digest sent');
   });
   // Accepted calls that never connected (both apps died) are closed after 10 minutes.
   every(60_000, 'stale-accepted', async () => {

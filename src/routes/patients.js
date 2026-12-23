@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { getRules } from '../rules/service.js';
 import {
   Assignment, CaregiverLink, CarePlan, Consultation, DoctorAdvice, FileObject, Invoice, Patient, User, Visit, nextSequence,
 } from '../models/index.js';
@@ -244,7 +245,75 @@ router.get('/:id/visits', validate({ params: idParam, query: z.object({ upcoming
   const filter = { patientId: ctx.patient._id };
   if (req.query.upcoming) filter.scheduledStart = { $gte: new Date() };
   const visits = await Visit.find(filter).sort({ scheduledStart: req.query.upcoming ? 1 : -1 }).limit(100).populate('nurseId', 'name').populate('serviceId', 'name');
-  res.json({ data: visits.map((v) => shapeVisit(v, ctx)) });
+  const visitRules = await getRules('visits');
+  res.json({ data: visits.map((v) => shapeVisit(v, ctx, visitRules)) });
+});
+
+/**
+ * Case sheets for the care team: recent visits with vitals, fluid balance, medicines given and
+ * handover notes, newest first. Another nurse's private nursing notes are left out.
+ */
+router.get('/:id/case-sheets', validate({ params: idParam, query: z.object({ days: z.coerce.number().int().min(1).max(90).default(14) }) }), async (req, res) => {
+  const ctx = await resolvePatientAccess(req.user, req.params.id);
+  if (!isClinical(ctx)) throw forbidden();
+  const since = new Date(Date.now() - req.query.days * 86400_000);
+  const visits = await Visit.find({ patientId: ctx.patient._id, status: { $in: ['STARTED', 'COMPLETED'] }, scheduledStart: { $gte: since } })
+    .sort({ scheduledStart: -1 }).limit(120).select('scheduledStart scheduledEnd status checkIn.at checkOut.at assessment nurseId serviceId summary')
+    .populate('nurseId', 'name').populate('serviceId', 'name').lean();
+  const data = visits.map((v) => {
+    const a = v.assessment || {};
+    const own = String(v.nurseId?._id) === String(req.user._id);
+    return {
+      _id: v._id,
+      scheduledStart: v.scheduledStart,
+      status: v.status,
+      checkInAt: v.checkIn?.at,
+      checkOutAt: v.checkOut?.at,
+      nurse: v.nurseId ? { _id: v.nurseId._id, name: v.nurseId.name } : null,
+      service: v.serviceId?.name,
+      vitals: a.vitals,
+      vitalsLog: a.vitalsLog || [],
+      intakeOutput: a.intakeOutput,
+      symptoms: a.symptoms || [],
+      consciousness: a.consciousness,
+      observations: a.observations,
+      medications: (a.medicationAdministration || []).map((m) => ({ medication: m.medication, status: m.status, reason: m.reason, administeredAt: m.administeredAt })),
+      activities: (a.activities || []).filter((x) => x.done).map((x) => x.name),
+      handoverNote: a.handoverNote,
+      nursingNotes: own || ctx.relation === 'ADMIN' ? a.nursingNotes : undefined,
+      summary: v.summary,
+      isDraft: a.isDraft,
+    };
+  });
+  res.json({ data });
+});
+
+/**
+ * Health trends for the patient and family: vitals recorded at completed visits (not drafts),
+ * oldest first, for charts. No notes or observations.
+ */
+router.get('/:id/vitals-trend', validate({ params: idParam, query: z.object({ days: z.coerce.number().int().min(7).max(365).default(30) }) }), async (req, res) => {
+  const ctx = await resolvePatientAccess(req.user, req.params.id);
+  if (isPatientSide(ctx)) {
+    requirePatientSidePermission(ctx, 'VIEW_SUMMARIES');
+    if (ctx.relation === 'CAREGIVER' && ctx.patient.privacy?.shareSummariesWithCaregivers === false) {
+      throw forbidden('The patient has chosen not to share health details with caregivers');
+    }
+  }
+  const since = new Date(Date.now() - req.query.days * 86400_000);
+  const visits = await Visit.find({ patientId: ctx.patient._id, status: 'COMPLETED', scheduledStart: { $gte: since } })
+    .sort({ scheduledStart: 1 }).limit(400).select('assessment.vitals assessment.vitalsLog checkIn.at').lean();
+  const keys = ['systolic', 'diastolic', 'pulse', 'spo2', 'temperatureC', 'bloodGlucose', 'weightKg', 'painScore'];
+  const points = [];
+  for (const v of visits) {
+    for (const r of [v.assessment?.vitals, ...(v.assessment?.vitalsLog || [])].filter(Boolean)) {
+      const p = { at: r.recordedAt || v.checkIn?.at };
+      for (const k of keys) if (Number.isFinite(r[k])) p[k] = r[k];
+      if (Object.keys(p).length > 1) points.push(p);
+    }
+  }
+  points.sort((a, b) => new Date(a.at) - new Date(b.at));
+  res.json({ days: req.query.days, points });
 });
 
 router.get('/:id/care-plans', validate({ params: idParam }), async (req, res) => {

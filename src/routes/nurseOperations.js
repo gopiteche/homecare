@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { LeaveRequest, Visit } from '../models/index.js';
+import { LeaveRequest, User, Visit } from '../models/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { idParam, validate } from '../middleware/common.js';
 import { audit } from '../services/auditService.js';
 import { conflict, badRequest, notFound } from '../utils/errors.js';
-import { ROLES } from '../utils/constants.js';
+import { notify } from '../services/notificationService.js';
+import { istDay, istMonth, leaveBalance, leaveConflicts, leaveDate, monthReport } from '../services/workforceService.js';
+import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
 
 const router = Router();
 const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be YYYY-MM');
@@ -38,6 +40,23 @@ router.get(
       },
       data: visits,
     });
+  },
+);
+
+/**
+ * The nurse's own month, worked out from visit check-ins and approved leave: day-by-day
+ * status, totals, leave balance for the year and today's progress.
+ */
+router.get(
+  '/attendance/summary',
+  requireRole(ROLES.NURSE),
+  validate({ query: z.object({ month: monthSchema.optional() }) }),
+  async (req, res) => {
+    const month = req.query.month || istMonth();
+    const [report, balance] = await Promise.all([monthReport(month, { nurseIds: [req.user._id] }), leaveBalance(req.user._id, Number(month.slice(0, 4)))]);
+    const mine = report.nurses[0] || { days: [], totals: {} };
+    const today = mine.days.find((d) => d.date === istDay(new Date())) || null;
+    res.json({ month, policy: { lateGraceMinutes: report.policy.lateGraceMinutes }, days: mine.days, totals: mine.totals, today, leaveBalance: balance });
   },
 );
 
@@ -79,7 +98,12 @@ router.post(
 
     const leave = await LeaveRequest.create({ ...req.body, nurseId: req.user._id, startDate, endDate });
     await audit(req, 'LEAVE_REQUEST', 'LeaveRequest', leave._id, undefined, { startDate, endDate, type: leave.type });
-    res.status(201).json({ leave });
+    const clashes = await leaveConflicts(leave);
+    const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE }).select('_id').lean();
+    const who = [req.user.name?.first, req.user.name?.last].filter(Boolean).join(' ');
+    const body = `${who} · ${leave.type.toLowerCase()} · ${leaveDate(startDate)} to ${leaveDate(endDate)}${clashes.length ? ` · ${clashes.length} visit${clashes.length === 1 ? '' : 's'} to reassign` : ''}`;
+    for (const a of admins) notify(a._id, { type: 'LEAVE_REQUESTED', title: 'New leave request', body, data: { leaveId: String(leave._id) } }).catch(() => {});
+    res.status(201).json({ leave, conflicts: clashes.length });
   },
 );
 

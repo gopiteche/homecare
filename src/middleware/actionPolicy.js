@@ -1,0 +1,95 @@
+/**
+ * Admin action policy: one table that says which action each admin request needs.
+ *
+ * Super Admin passes everything. An Admin (adminRole ADMIN) needs the action to be in
+ * Settings → Admin permissions. Website-only admin roles never get this far for clinical routes
+ * (limitedAdminGuard) and keep their own website permissions.
+ *
+ * Any /admin route that is not in this table is refused (deny by default), and a test checks that
+ * every /admin route is listed, so a new route cannot skip the check by accident.
+ * Non-admin users are not affected here; their own role and patient-access checks apply.
+ */
+import { getRules } from '../rules/service.js';
+import { adminRoleOf } from './adminAccess.js';
+import { AppError, forbidden } from '../utils/errors.js';
+import { ROLES } from '../utils/constants.js';
+
+const ANY_ADMIN = null; // allowed for every admin
+const WRITE = /^(POST|PUT|PATCH|DELETE)$/;
+const READ = /^(GET|HEAD)$/;
+const ALL = /.*/;
+
+/** [method, path (inside /api/v1), action]. First match wins. */
+export const POLICY = [
+  // Patients, care plans and assignments
+  [WRITE, /^\/patients\/?$/, 'patients.manage'],
+  [WRITE, /^\/patients\/[^/]+(\/(consents|privacy|caregivers)(\/.*)?)?$/, 'patients.manage'],
+  [WRITE, /^\/care\/(assignments|care-plans)(\/.*)?$/, 'patients.manage'],
+  [WRITE, /^\/care\/(categories|services)(\/.*)?$/, 'settings.edit'],
+  // Staff accounts (creating administrators also needs Super Admin, checked in the route)
+  [WRITE, /^\/users(\/.*)?$/, 'staff.manage'],
+  [WRITE, /^\/notifications\/broadcast$/, 'staff.manage'],
+  // Scheduling
+  [WRITE, /^\/visits\/?$/, 'schedule.manage'],
+  [WRITE, /^\/visits\/[^/]+(\/cancel)?$/, 'schedule.manage'],
+  [WRITE, /^\/consultations\/[^/]+\/payment$/, 'billing.manage'],
+
+  // /admin: every route must match a row below
+  [ALL, /^\/admin\/invoices(\/.*)?$/, 'billing.manage'],
+  [READ, /^\/admin\/services\/pricing$/, 'billing.manage'],
+  [READ, /^\/admin\/reports\/export$/, 'reports.export'],
+  [READ, /^\/admin\/reports(\/.*)?$/, 'reports.view'],
+  [READ, /^\/admin\/attendance\/export$/, 'reports.export'],
+  [READ, /^\/admin\/attendance(\/.*)?$/, 'attendance.review'],
+  [READ, /^\/admin\/leaves$/, 'attendance.review'],
+  [WRITE, /^\/admin\/leaves\/[^/]+$/, 'leave.approve'],
+  [READ, /^\/admin\/attention$/, ANY_ADMIN],
+  [READ, /^\/admin\/access$/, ANY_ADMIN],
+  [READ, /^\/admin\/audit$/, 'audit.view'],
+  [READ, /^\/admin\/settings$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/settings(\/.*)?$/, 'settings.edit'],
+  [READ, /^\/admin\/rules(\/.*)?$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/rules\/[^/]+$/, 'rules.edit'], // restricted groups also need Super Admin (route)
+  [READ, /^\/admin\/devices$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/devices\/[^/]+$/, 'devices.approve'],
+];
+
+/** Website admin modules have their own permission system (adminAccess.js). */
+const WEBSITE_ADMIN = /^\/admin\/website(-requests|-content)?(\/|$)/;
+
+export function matchPolicy(method, path) {
+  for (const [m, rx, action] of POLICY) if (m.test(method) && rx.test(path)) return { action };
+  return null;
+}
+
+/** Actions the user holds: every action for Super Admin, Settings → permissions for Admin. */
+export async function actionsOf(user) {
+  const role = adminRoleOf(user);
+  if (role === 'SUPER_ADMIN') return '*';
+  if (role !== 'ADMIN') return [];
+  const { ADMIN } = await getRules('permissions');
+  return ADMIN;
+}
+
+export async function hasAction(user, action) {
+  const actions = await actionsOf(user);
+  return actions === '*' || actions.includes(action);
+}
+
+export async function actionGuard(req, _res, next) {
+  try {
+    if (req.user?.role !== ROLES.ADMIN || WEBSITE_ADMIN.test(req.path)) return next();
+    const role = adminRoleOf(req.user);
+    if (role !== 'SUPER_ADMIN' && role !== 'ADMIN') return next(); // limited roles: limitedAdminGuard
+    const hit = matchPolicy(req.method, req.path);
+    if (!hit) {
+      if (req.path.startsWith('/admin')) return next(forbidden('This admin action is not configured'));
+      return next();
+    }
+    if (hit.action === ANY_ADMIN || role === 'SUPER_ADMIN') return next();
+    if (await hasAction(req.user, hit.action)) return next();
+    return next(new AppError(403, 'ACTION_NOT_ALLOWED', 'Your admin permissions do not include this action. Ask the Super Admin.'));
+  } catch (err) {
+    return next(err);
+  }
+}

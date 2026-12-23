@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { applyAvailability, availabilityBody } from '../services/availabilityService.js';
-import { User } from '../models/index.js';
+import { Device, User } from '../models/index.js';
+import { getRules } from '../rules/service.js';
 import { requireRole } from '../middleware/auth.js';
 import { validate } from '../middleware/common.js';
 import { audit, diff } from '../services/auditService.js';
@@ -13,6 +14,22 @@ const router = Router();
 
 router.get('/', async (req, res) => {
   res.json({ user: req.user.toSafeJSON() });
+});
+
+/**
+ * Settings the staff app needs: app-lock rules and this phone's approval status.
+ * The phone sends its deviceId as a query parameter.
+ */
+router.get('/app-config', validate({ query: z.object({ deviceId: z.string().max(128).optional() }) }), async (req, res) => {
+  const [security, visits] = await Promise.all([getRules('security'), getRules('visits')]);
+  const device = req.query.deviceId ? await Device.findOne({ userId: req.user._id, deviceId: req.query.deviceId }).select('status').lean() : null;
+  res.json({
+    appLockMinutes: security.appLockMinutes,
+    pinRequired: security.pinRequired,
+    checkInRadiusMeters: visits.checkInRadiusMeters,
+    device: device ? { status: device.status } : null,
+    language: req.user.preferredLanguage || 'en',
+  });
 });
 
 /**
@@ -28,11 +45,12 @@ router.patch(
         gender: z.string().max(30).optional(),
         languages: z.array(z.string().max(40)).max(10).optional(),
         mfaEnabled: z.boolean().optional(),
+        preferredLanguage: z.enum(['en', 'ta']).optional(),
       })
       .strict(),
   }),
   async (req, res) => {
-    const before = { name: req.user.name, gender: req.user.gender, mfaEnabled: req.user.mfaEnabled };
+    const before = { name: req.user.name, gender: req.user.gender, mfaEnabled: req.user.mfaEnabled, preferredLanguage: req.user.preferredLanguage };
     const { languages, ...rest } = req.body;
     Object.assign(req.user, rest);
     if (languages && req.user.professional) req.user.professional.languages = languages;

@@ -1,0 +1,10 @@
+/**
+ * Ordered list of migrations. Never edit or reorder one that has shipped; add a new file.
+ * Each `up(connection)` must be safe to run on a database where some of its work already exists.
+ */
+import m001 from './001-ensure-indexes.js';
+import m002 from './002-rules-from-old-settings.js';
+import m003 from './003-register-existing-staff-phones.js';
+import m004 from './004-platform-validators.js';
+
+export const MIGRATIONS = [m001, m002, m003, m004];

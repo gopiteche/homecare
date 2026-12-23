@@ -1,10 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { Assignment, CarePlan, CareService, LeaveRequest, Patient, Setting, Visit } from '../models/index.js';
+import { Assignment, CarePlan, CareService, LeaveRequest, Patient, Visit } from '../models/index.js';
 import { requireRole } from '../middleware/auth.js';
 import { idParam, objectId, validate } from '../middleware/common.js';
 import { isPatientSide, requirePatientSidePermission, resolvePatientAccess } from '../services/accessService.js';
 import { audit } from '../services/auditService.js';
+import { getRules } from '../rules/service.js';
+import { notifyPatientSide } from '../services/automationService.js';
 import { notify } from '../services/notificationService.js';
 import { ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { randomToken } from '../utils/crypto.js';
@@ -13,8 +15,11 @@ import { AppError, badRequest, conflict, forbidden, notFound } from '../utils/er
 const router = Router();
 const V = VISIT_STATUS;
 
-/** Patient/family see schedule and approved summary only; no assessment or nursing notes. */
-export function shapeVisit(visit, ctx) {
+/**
+ * Patient/family see schedule and approved summary only; no assessment or nursing notes.
+ * `visitRules` (Settings → Visits) is needed for patient-side viewers to work out canRate.
+ */
+export function shapeVisit(visit, ctx, visitRules) {
   const v = visit.toObject ? visit.toObject() : { ...visit };
   delete v.__v;
   if (ctx && isPatientSide(ctx)) {
@@ -28,10 +33,16 @@ export function shapeVisit(visit, ctx) {
       checkInAt: v.checkIn?.at,
       checkOutAt: v.checkOut?.at,
       summary: v.summaryApproved ? v.summary : undefined,
+      feedback: v.feedback?.rating ? { rating: v.feedback.rating, comment: v.feedback.comment, at: v.feedback.at } : undefined,
+      canRate: canRate(v, visitRules?.ratingWindowDays),
     };
   }
   return v;
 }
+
+/** A completed visit can be rated once, within the window set in Settings → Visits. */
+const canRate = (v, windowDays) => Number.isFinite(windowDays) && v.status === V.COMPLETED && !v.feedback?.rating && !!v.checkOut?.at
+  && Date.now() - new Date(v.checkOut.at) < windowDays * 86400_000;
 
 /** Load a visit the current user may act on as the assigned nurse. */
 async function nurseVisit(req) {
@@ -50,9 +61,8 @@ const geo = z.object({
   lng: z.number().min(-180).max(180),
   accuracy: z.number().min(0).max(100),
 });
-const CHECK_IN_RADIUS_METERS = 150;
-
-function verifyPatientLocation(patient, location) {
+async function verifyPatientLocation(patient, location) {
+  const { checkInRadiusMeters } = await getRules('visits');
   const target = patient.address?.geo;
   if (!target || !Number.isFinite(target.lat) || !Number.isFinite(target.lng)) {
     throw new AppError(409, 'PATIENT_LOCATION_MISSING', 'Patient address coordinates are missing. Ask an administrator to add them before check-in or check-out.');
@@ -63,8 +73,8 @@ function verifyPatientLocation(patient, location) {
   const a = Math.sin(dLat / 2) ** 2
     + Math.cos(radians(target.lat)) * Math.cos(radians(location.lat)) * Math.sin(dLng / 2) ** 2;
   const distanceMeters = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  if (distanceMeters > CHECK_IN_RADIUS_METERS) {
-    throw new AppError(403, 'OUTSIDE_PATIENT_LOCATION', `You must be within ${CHECK_IN_RADIUS_METERS} metres of the patient to check in or out.`);
+  if (distanceMeters > checkInRadiusMeters) {
+    throw new AppError(403, 'OUTSIDE_PATIENT_LOCATION', `You must be within ${checkInRadiusMeters} metres of the patient to check in or out.`);
   }
   return Math.round(distanceMeters);
 }
@@ -150,7 +160,7 @@ router.get(
     const data = await Visit.find(filter)
       .sort({ scheduledStart: 1 })
       .limit(limit)
-      .select('-assessment.nursingNotes')
+      .select(req.user.role === ROLES.NURSE ? '-assessment.nursingNotes -feedback' : '-assessment.nursingNotes')
       .populate('patientId', 'patientCode name address phone')
       .populate('nurseId', 'name')
       .populate('serviceId', 'name');
@@ -167,9 +177,12 @@ router.get('/:id', validate({ params: idParam }), async (req, res) => {
     // Co-assigned nurses may view but not edit; nursing notes stay with the author.
     const v = visit.toObject();
     if (v.assessment) delete v.assessment.nursingNotes;
+    delete v.feedback;
     return res.json({ visit: v });
   }
-  res.json({ visit: shapeVisit(visit, ctx) });
+  const shaped = shapeVisit(visit, ctx, await getRules('visits'));
+  if (req.user.role === ROLES.NURSE) delete shaped.feedback; // nurses see averages only
+  res.json({ visit: shaped });
 });
 
 router.patch(
@@ -219,7 +232,7 @@ router.post(
     if (other) throw conflict('Complete your current visit before starting another', 'VISIT_IN_PROGRESS');
     const patient = await Patient.findById(visit.patientId).select('address.geo');
     if (!patient) throw notFound('Patient not found');
-    const distanceMeters = verifyPatientLocation(patient, req.body.geo);
+    const distanceMeters = await verifyPatientLocation(patient, req.body.geo);
     const now = new Date(); // server time is authoritative
     const updated = await Visit.findOneAndUpdate(
       { _id: visit._id, status: V.SCHEDULED },
@@ -233,11 +246,12 @@ router.post(
     );
     if (!updated) throw conflict('Visit state changed, refresh and try again');
     await audit(req, 'VISIT_START', 'Visit', visit._id, undefined, { method: req.body.verificationMethod, distanceMeters, locationAccuracy: req.body.geo.accuracy });
+    notifyPatientSide(updated, 'arrived').catch(() => {});
     res.json({ visit: updated });
   },
 );
 
-const vitals = z
+const vitalsShape = z
   .object({
     systolic: z.number().min(40).max(300).optional(),
     diastolic: z.number().min(20).max(200).optional(),
@@ -249,9 +263,13 @@ const vitals = z
     glucoseContext: z.enum(['FASTING', 'RANDOM', 'POST_PRANDIAL']).optional(),
     painScore: z.number().int().min(0).max(10).optional(),
     weightKg: z.number().min(1).max(400).optional(),
-  })
+  });
+const bpRules = (schema) => schema
   .refine((v) => (v.systolic === undefined) === (v.diastolic === undefined), 'Enter both systolic and diastolic')
   .refine((v) => v.systolic === undefined || v.systolic > v.diastolic, 'Systolic must exceed diastolic');
+const vitals = bpRules(vitalsShape);
+const vitalsReading = bpRules(vitalsShape.extend({ recordedAt: z.coerce.date() }));
+const ml = z.number().min(0).max(20000).optional();
 
 const assessmentBody = z.object({
   isDraft: z.boolean().default(true),
@@ -275,6 +293,11 @@ const assessmentBody = z.object({
     )
     .max(50)
     .optional(),
+  vitalsLog: z.array(vitalsReading).max(24).optional(),
+  intakeOutput: z
+    .object({ oralMl: ml, ivMl: ml, feedMl: ml, urineMl: ml, drainMl: ml, stools: z.number().int().min(0).max(30).optional(), vomitEpisodes: z.number().int().min(0).max(30).optional() })
+    .optional(),
+  handoverNote: z.string().max(3000).optional(),
 });
 
 /** Save draft or final assessment. Allowed only while the visit is in progress. */
@@ -305,7 +328,7 @@ router.post(
     if (!visit.assessment?.vitals && !visit.assessment?.observations) throw badRequest('Record vitals or observations before checking out');
     const patient = await Patient.findById(visit.patientId).select('address.geo');
     if (!patient) throw notFound('Patient not found');
-    const distanceMeters = verifyPatientLocation(patient, req.body.geo);
+    const distanceMeters = await verifyPatientLocation(patient, req.body.geo);
     const now = new Date();
     visit.status = V.COMPLETED;
     visit.checkOut = { at: now, geo: req.body.geo };
@@ -314,14 +337,39 @@ router.post(
     visit.assessment.isDraft = false;
     await visit.save();
     await audit(req, 'VISIT_COMPLETE', 'Visit', visit._id, undefined, { minutes: Math.round((now - visit.checkIn.at) / 60000), distanceMeters, locationAccuracy: req.body.geo.accuracy });
+    notifyPatientSide(visit, 'completed').catch(() => {});
     res.json({ visit });
   },
 );
 
-/** Housekeeping: scheduled visits past their end + grace (admin setting, default 2h) become MISSED. */
+/** Patient or family rate a completed visit (once). Admins see ratings; nurses see averages. */
+router.post(
+  '/:id/feedback',
+  validate({ params: idParam, body: z.object({ rating: z.number().int().min(1).max(5), comment: z.string().trim().max(500).optional() }) }),
+  async (req, res) => {
+    const visit = await Visit.findById(req.params.id);
+    if (!visit) throw notFound('Visit not found');
+    const ctx = await resolvePatientAccess(req.user, visit.patientId);
+    if (!isPatientSide(ctx)) throw forbidden('Only the patient or their family can rate a visit');
+    requirePatientSidePermission(ctx, 'VIEW_APPOINTMENTS');
+    const visitRules = await getRules('visits');
+    if (!canRate(visit, visitRules.ratingWindowDays)) {
+      throw conflict(visit.feedback?.rating ? 'This visit has already been rated' : `Only visits completed in the last ${visitRules.ratingWindowDays} days can be rated`, 'CANNOT_RATE');
+    }
+    const updated = await Visit.findOneAndUpdate(
+      { _id: visit._id, 'feedback.rating': null },
+      { $set: { feedback: { rating: req.body.rating, comment: req.body.comment || undefined, at: new Date(), by: req.user._id } } },
+      { returnDocument: 'after' },
+    ).populate('nurseId', 'name').populate('serviceId', 'name');
+    if (!updated) throw conflict('This visit has already been rated', 'CANNOT_RATE');
+    await audit(req, 'VISIT_FEEDBACK', 'Visit', visit._id, undefined, { rating: req.body.rating });
+    res.json({ visit: shapeVisit(updated, ctx, visitRules) });
+  },
+);
+
+/** Housekeeping: scheduled visits past their end + grace (Settings → Visits) become MISSED. */
 export async function markMissedVisits() {
-  const setting = await Setting.findOne({ key: 'missedVisitGraceHours' });
-  const graceHours = typeof setting?.value === 'number' ? setting.value : 2;
+  const { missedAfterHours: graceHours } = await getRules('visits');
   const cutoff = new Date(Date.now() - graceHours * 3600_000);
   return Visit.updateMany({ status: V.SCHEDULED, scheduledEnd: { $lt: cutoff } }, { status: V.MISSED });
 }
