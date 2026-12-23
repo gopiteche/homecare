@@ -23,7 +23,7 @@ const crudPaths = (base, what) => ({
 export const openapi = {
   openapi: '3.1.0',
   info: {
-    title: 'HomeCare – Home Healthcare & Teleconsultation API',
+    title: 'Clinician India – Home Health Care & Teleconsultation API',
     version: '1.0.0',
     description:
       'REST API for administrators, nurses, doctors and patients/caregivers. All endpoints except /auth/* require a Bearer access token. ' +

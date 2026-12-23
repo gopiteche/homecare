@@ -133,11 +133,14 @@ const bookingBody = z.object({
 
 const callbackBody = z.object({
   type: z.literal('CALLBACK'),
+  // QUICK_BOOK: short booking sheet · WHATSAPP: booking sent on WhatsApp · CALL_ME: "call me back"
+  channel: z.enum(['QUICK_BOOK', 'WHATSAPP', 'CALL_ME']).optional(),
   contact: contactBlock,
   serviceId: objectId.optional(),
   cityId: objectId.optional(),
+  localityId: objectId.optional(),
   location: z.object({ city: opt(60), area: opt(80), pincode: pincode.optional() }).optional(),
-  schedule: z.object({ preferredTime: opt(30) }).optional(),
+  schedule: z.object({ preferredTime: opt(30), startDate: isoDate.optional() }).optional(),
   message: opt(1200),
   sourcePage: opt(200),
   consent,
@@ -179,7 +182,9 @@ async function websiteSettings() {
 export async function alertAdmins(reqDoc) {
   try {
     const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE, adminRole: { $nin: ['CONTENT_MANAGER'] } }).select('_id');
-    const kind = { BOOKING: 'booking request', CALLBACK: 'callback request', CONTACT: 'contact message' }[reqDoc.type];
+    const kind =
+      { QUICK_BOOK: 'quick booking', WHATSAPP: 'WhatsApp booking', CALL_ME: 'call-me-back request' }[reqDoc.channel] ??
+      { BOOKING: 'booking request', CALLBACK: 'callback request', CONTACT: 'contact message' }[reqDoc.type];
     const where = reqDoc.location?.city ? ` · ${reqDoc.location.city}` : '';
     const est = reqDoc.pricing?.total ? ` · est. ₹${reqDoc.pricing.total.toLocaleString('en-IN')}` : reqDoc.pricing?.isCustomQuote ? ' · custom quote' : '';
     const title = `New website ${kind}`;
@@ -475,9 +480,20 @@ router.post('/public/requests', submitLimiter, validate({ body: requestBody }), 
       if (city) {
         doc.cityId = city._id;
         location = { ...(location || {}), city: city.name };
+        // An area picked from the list (quick booking): keep the link and its name
+        if (b.localityId) {
+          const loc = await Locality.findOne({ _id: b.localityId, cityId: city._id }).select('name _id');
+          if (loc) {
+            doc.localityId = loc._id;
+            location = { ...location, area: loc.name };
+          }
+        }
       }
     }
-    Object.assign(doc, { location, schedule: b.schedule, message: b.message });
+    if (b.schedule?.startDate && (b.schedule.startDate < istToday() || b.schedule.startDate > addDays(istToday(), 180))) {
+      throw badRequest('Validation failed', [{ path: 'schedule.startDate', message: 'Choose a date from today up to 6 months ahead' }]);
+    }
+    Object.assign(doc, { channel: b.channel ?? 'WEB_FORM', location, schedule: b.schedule, message: b.message });
   } else {
     Object.assign(doc, { subject: b.subject, message: b.message });
   }

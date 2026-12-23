@@ -142,7 +142,7 @@ async function brandVars() {
   const rows = await Setting.find({ key: { $in: ['organizationName', 'supportPhone', 'website'] } });
   const s = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   return {
-    brandName: s.organizationName || 'CareNest',
+    brandName: s.organizationName || 'Clinician India',
     supportPhone: s.website?.phone || s.supportPhone || '',
     supportWhatsApp: s.website?.whatsapp || s.website?.phone || s.supportPhone || '',
   };

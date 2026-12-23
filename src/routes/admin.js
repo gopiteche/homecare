@@ -448,6 +448,26 @@ const SETTINGS_SCHEMA = z.object({
       hours: z.string().max(120).optional(),
       cities: z.array(z.string().trim().min(2).max(60)).max(30).optional(),
       emergencyNote: z.string().max(300).optional(),
+      // Hours when coordinators answer calls and WhatsApp (IST). Drives "open now" on the website.
+      callHours: z
+        .object({
+          allDay: z.boolean().optional(),
+          open: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM').optional(),
+          close: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM').optional(),
+          days: z.array(z.number().int().min(0).max(6)).max(7).optional(), // 0 = Sunday
+        })
+        .optional(),
+      // Quick contact modules on the website (all on unless switched off)
+      quickContact: z
+        .object({
+          quickBook: z.boolean().optional(),
+          whatsappBook: z.boolean().optional(),
+          whatsappChat: z.boolean().optional(),
+          callMe: z.boolean().optional(),
+          whatsappGreeting: z.string().max(200).optional(),
+          replyTime: z.string().max(60).optional(),
+        })
+        .optional(),
       // Social profiles shown in the website footer (https links only)
       social: z
         .object(Object.fromEntries(['facebook', 'instagram', 'youtube', 'linkedin', 'x'].map((k) => [k, z.union([z.literal(''), z.string().trim().max(200).regex(/^https:\/\/[^\s<>"']+$/, 'Use an https:// link')]).optional()])))

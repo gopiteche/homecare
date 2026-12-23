@@ -10,6 +10,8 @@ const { Schema } = mongoose;
  * nurse sees the patient in the mobile app.
  */
 export const WEBSITE_REQUEST_TYPES = ['BOOKING', 'CALLBACK', 'CONTACT'];
+/** How the request reached us: the full forms, the quick-booking sheet, WhatsApp booking or "call me back". */
+export const WEBSITE_REQUEST_CHANNELS = ['WEB_FORM', 'QUICK_BOOK', 'WHATSAPP', 'CALL_ME'];
 export const WEBSITE_REQUEST_STATUS = ALL_REQUEST_STATUS;
 
 const lineSchema = new Schema({ ruleId: String, code: String, label: String, group: String, amount: Number, detail: String }, { _id: false });
@@ -18,6 +20,7 @@ const websiteRequestSchema = new Schema(
   {
     reference: { type: String, required: true, unique: true }, // e.g. WR-7KQ2M9XH (unguessable; used with phone to track)
     type: { type: String, enum: WEBSITE_REQUEST_TYPES, required: true, index: true },
+    channel: { type: String, enum: WEBSITE_REQUEST_CHANNELS, default: 'WEB_FORM', index: true },
     status: { type: String, enum: WEBSITE_REQUEST_STATUS, required: true, index: true },
     contact: {
       name: { type: String, required: true },

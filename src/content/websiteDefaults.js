@@ -137,7 +137,7 @@ export const WEBSITE_CONTENT_DEFAULTS = Object.freeze({
     }
   ],
   "about": {
-    "intro": "CareNest brings hospital-quality nursing into the home, so patients can recover, manage long-term conditions and age with dignity where they are most comfortable.",
+    "intro": "Clinician India brings hospital-quality nursing into the home, so patients can recover, manage long-term conditions and age with dignity where they are most comfortable.",
     "sections": [
       {
         "heading": "Care that is planned, not improvised",
@@ -188,7 +188,7 @@ export const WEBSITE_CONTENT_DEFAULTS = Object.freeze({
     },
     {
       "heading": "Not an emergency service",
-      "body": "CareNest provides planned home care. In an emergency call 108 or go to the nearest hospital."
+      "body": "Clinician India provides planned home care. In an emergency call 108 or go to the nearest hospital."
     },
     {
       "heading": "Cancellations and changes",

@@ -33,7 +33,7 @@ test('SMS code is posted to the webhook with a valid signature', async () => {
   const json = JSON.parse(body);
   assert.equal(json.to, '+919000000011');
   assert.equal(json.code, '123456');
-  assert.match(json.text, /123456 is your HomeCare code to sign in/);
+  assert.match(json.text, /123456 is your Clinician India code to sign in/);
   assert.equal(signature, crypto.createHmac('sha256', 'test-webhook-secret').update(body).digest('hex'));
 });
 

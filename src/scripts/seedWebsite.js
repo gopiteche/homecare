@@ -3,7 +3,7 @@
  *
  *   npm run seed:website                     # cities, localities (NOT serviceable), service pages, sample pricing
  *   npm run seed:website -- --demo-coverage  # also marks the seeded localities serviceable (demo/testing only)
- *   npm run seed:website -- --hide-others    # hide services not in the 15-service catalogue from the website
+ *   npm run seed:website -- --hide-others    # hide services not in the seeded catalogue from the website
  *   npm run seed:website -- --base-only      # PRODUCTION start: cities, localities (NOT serviceable) and the service
  *                                            # list only – no sample prices, no city text that names areas as covered
  *
@@ -62,9 +62,28 @@ export const CITIES = [
     faqs: [{ q: 'Do you offer night care in Madurai?', a: 'Night shifts can be arranged where a suitable professional is available. Choose a night plan while booking and we will confirm.' }],
     localities: [['Anna Nagar', '625020', 9.928, 78.146], ['KK Nagar', '625020', 9.934, 78.148], ['Tallakulam', '625002', 9.937, 78.133], ['Thirunagar', '625006', 9.881, 78.064], ['Teppakulam', '625009', 9.913, 78.138]],
   },
+  {
+    name: 'Tirunelveli',
+    intro:
+      'Home nursing and patient care in Tirunelveli – Palayamkottai, Tirunelveli Town, the Junction area, Vannarpettai and Perumalpuram. Elderly care, post-surgery recovery and nursing procedures can be arranged at home after a coordinator understands the patient’s needs.',
+    sections: [{ heading: 'Care at home in Tirunelveli', body: 'Families in Tirunelveli often look after elderly parents at home while children work in other cities. Our coordinator plans the care with you and keeps the whole family updated by phone or WhatsApp.' }],
+    faqs: [{ q: 'Which areas of Tirunelveli do you cover?', a: 'The areas listed on this page are those where we currently accept bookings. If your area is not listed, send an enquiry and our team will check.' }],
+    localities: [['Palayamkottai', '627002', 8.716, 77.734], ['Tirunelveli Junction', '627001', 8.729, 77.709], ['Tirunelveli Town', '627006', 8.733, 77.692], ['Vannarpettai', '627003', 8.724, 77.722], ['Perumalpuram', '627007', 8.745, 77.735], ['Maharaja Nagar', '627011', 8.708, 77.752]],
+  },
+  {
+    name: 'Nagercoil',
+    intro:
+      'Home nursing in Nagercoil and nearby areas of Kanyakumari district – Vadasery, Kottar, Parvathipuram, Meenakshipuram and Ramanputhur. We support families caring for elderly, bedridden and recovering patients at home.',
+    sections: [{ heading: 'Support for families in Nagercoil', body: 'Whether you live in Nagercoil or are arranging care for parents from another city or abroad, you can book online and our coordinator will keep you informed at every stage.' }],
+    faqs: [{ q: 'Can I arrange care in Nagercoil while living abroad?', a: 'Yes. You can book online, and our coordinator will keep you updated by phone or WhatsApp.' }],
+    localities: [['Vadasery', '629001', 8.191, 77.418], ['Kottar', '629002', 8.172, 77.434], ['Parvathipuram', '629003', 8.196, 77.404], ['Meenakshipuram', '629001', 8.180, 77.428], ['Ramanputhur', '629002', 8.166, 77.418]],
+  },
 ];
 
-/** The 15 services from the website specification. Prices are NOT set here (0 = no published price). */
+/**
+ * The website service catalogue (the 15 services from the website specification, plus Fertility Care).
+ * Prices are NOT set here (0 = no published price). An optional 6th item adds detail-page lists.
+ */
 export const SERVICES = [
   ['Elderly Care', 'Elder care', 'Day-to-day support for seniors: hygiene, mobility, meals, medicines and companionship.', ['Help with daily activities', 'Medication reminders', 'Regular updates for family'], true],
   ['ICU Patient Care at Home', 'Critical care', 'Nursing for patients who need close monitoring at home after an ICU stay, as advised by their doctor.', ['Close monitoring of vital signs', 'Support with equipment advised by the doctor', 'Shift-based nursing cover'], true],
@@ -74,6 +93,12 @@ export const SERVICES = [
   ['Wound Dressing', 'Nursing care', 'Clean, careful dressing of surgical and chronic wounds at home.', ['Sterile dressing technique', 'Wound progress noted at each visit', 'Single visits or regular schedule'], true],
   ['Bedridden Patient Care', 'Elder care', 'Careful support for bedridden patients – positioning, skin care, hygiene and feeding.', ['Bedsore prevention routines', 'Hygiene and feeding support', 'Family taught simple care steps'], true],
   ['Baby Care Services', 'Mother & baby', 'Support for newborns and new mothers at home – feeding, bathing and baby care routines.', ['Help with newborn routines', 'Support for new mothers', 'Day or night shifts'], true],
+  ['Fertility Care', 'Mother & baby', 'Nursing support at home during fertility treatment – prescribed injections given on time, medicine reminders and calm, private care, following your fertility specialist’s plan.', ['Prescribed fertility injections at home', 'Doses timed to your specialist’s schedule', 'Private care, with the nurse preference you choose'], false, {
+    longDescription: 'Fertility treatment often means injections at fixed times, a careful medicine schedule and many clinic visits. Our nurses can give the injections your fertility specialist has prescribed at home, at the times they set, so you can avoid extra trips and keep to the plan.\n\nYour specialist and clinic stay in charge of the treatment. We follow their written prescription and schedule, and the coordinator keeps everything private.',
+    inclusions: ['Prescribed injections given at home, at the times on your schedule', 'Medicine and appointment reminders', 'Simple checks such as temperature and blood pressure', 'Support after procedures, as advised by your clinic'],
+    idealFor: ['Couples having IVF, IUI or other fertility treatment', 'Anyone who finds self-injecting difficult', 'Families who want care at home rather than daily clinic trips'],
+    exclusions: ['Medical advice, prescriptions or changes to the treatment plan – these stay with your fertility specialist', 'Scans, blood tests or clinic procedures', 'Fertility medicines (bought on your specialist’s prescription)'],
+  }],
   ['Physiotherapy at Home', 'Physiotherapy', 'Home physiotherapy sessions for recovery after surgery, stroke or injury, and for mobility in older adults.', ['Exercises planned for the patient', 'No travel for the patient', 'Progress reviewed regularly'], true],
   ['Home Nursing Care', 'Nursing care', 'Qualified nurses for clinical care at home – medicines, vital signs, procedures and recovery support.', ['Care from qualified nurses', 'Avoid repeated hospital trips', 'Care plan agreed with your family'], false],
   ['Critical Care Nursing', 'Critical care', 'Experienced nurses for medically complex patients at home, following the treating doctor’s plan.', ['Experienced nursing staff', 'Care follows the doctor’s plan', 'Regular updates to family'], false],
@@ -129,10 +154,10 @@ export async function seedWebsite({ demoCoverage = false, hideOthers = false, ba
 
   const catIds = {};
   const catalogue = [];
-  for (const [i, [name, cat, short, benefits, featured]] of SERVICES.entries()) {
+  for (const [i, [name, cat, short, benefits, featured, extra = {}]] of SERVICES.entries()) {
     catIds[cat] ??= (await upsert(ServiceCategory, { name: cat }, { name: cat }))._id;
     const existing = await CareService.findOne({ name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\&]/g, '\\$&')}$`, 'i') });
-    const website = { show: true, slug: slugify(name), shortDescription: short, benefits, order: i, featured };
+    const website = { show: true, slug: slugify(name), shortDescription: short, benefits, order: i, featured, ...extra };
     if (existing) {
       // Fill only empty website fields – never overwrite what an admin has written.
       const w = existing.website?.toObject?.() ?? existing.website ?? {};

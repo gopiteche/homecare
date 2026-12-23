@@ -42,7 +42,7 @@ export function createApp() {
 
   if (!isProd || process.env.ENABLE_SWAGGER === 'true') {
     app.get('/api/docs/openapi.json', (_req, res) => res.json(openapi));
-    app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openapi, { customSiteTitle: 'HomeCare API' }));
+    app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openapi, { customSiteTitle: 'Clinician India API' }));
   }
 
   const v1 = express.Router();

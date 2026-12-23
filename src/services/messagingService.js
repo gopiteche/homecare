@@ -18,7 +18,7 @@ const PURPOSE_TEXT = {
 
 export function otpMessage(code, purpose) {
   const action = PURPOSE_TEXT[purpose] || 'continue';
-  return `${code} is your HomeCare code to ${action}. It expires in ${Math.round(env.OTP_TTL_SECONDS / 60)} minutes. Do not share it with anyone.`;
+  return `${code} is your Clinician India code to ${action}. It expires in ${Math.round(env.OTP_TTL_SECONDS / 60)} minutes. Do not share it with anyone.`;
 }
 
 async function post(url, { headers = {}, json, form }) {
@@ -60,7 +60,7 @@ const SMS = {
 const EMAIL = {
   sendgrid: ({ to, text }) => post('https://api.sendgrid.com/v3/mail/send', {
     headers: { authorization: `Bearer ${env.SENDGRID_API_KEY}` },
-    json: { personalizations: [{ to: [{ email: to }] }], from: { email: env.OTP_EMAIL_FROM }, subject: 'Your HomeCare verification code', content: [{ type: 'text/plain', value: text }] },
+    json: { personalizations: [{ to: [{ email: to }] }], from: { email: env.OTP_EMAIL_FROM }, subject: 'Your Clinician India verification code', content: [{ type: 'text/plain', value: text }] },
   }),
   webhook: ({ to, text, code, purpose }) => webhook({ channel: 'EMAIL', to, text, code, purpose }),
 };

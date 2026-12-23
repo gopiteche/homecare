@@ -9,7 +9,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { Assignment, MessageLog, Patient, User, WebsitePayment, WebsiteRequest, nextSequence } from '../models/index.js';
-import { WEBSITE_REQUEST_TYPES } from '../models/WebsiteRequest.js';
+import { WEBSITE_REQUEST_CHANNELS, WEBSITE_REQUEST_TYPES } from '../models/WebsiteRequest.js';
 import { requirePermission } from '../middleware/adminAccess.js';
 import { idParam, objectId, validate } from '../middleware/common.js';
 import { audit } from '../services/auditService.js';
@@ -42,6 +42,7 @@ router.get(
       limit: z.coerce.number().int().min(1).max(100).default(25),
       status: z.enum([...ALL_REQUEST_STATUS, 'OPEN', 'ENQUIRY_OPEN']).optional(),
       type: z.enum([...WEBSITE_REQUEST_TYPES, 'ENQUIRY']).optional(),
+      channel: z.enum(WEBSITE_REQUEST_CHANNELS).optional(),
       q: z.string().trim().max(100).optional(),
       cityId: objectId.optional(),
       serviceId: objectId.optional(),
@@ -53,10 +54,11 @@ router.get(
     }),
   }),
   async (req, res) => {
-    const { page, limit, status, type, q, cityId, serviceId, nurseId, from, to, dateField, sort } = req.query;
+    const { page, limit, status, type, channel, q, cityId, serviceId, nurseId, from, to, dateField, sort } = req.query;
     const f = {};
     if (type === 'ENQUIRY') f.type = { $in: ['CALLBACK', 'CONTACT'] };
     else if (type) f.type = type;
+    if (channel) f.channel = channel === 'WEB_FORM' ? { $in: ['WEB_FORM', null] } : channel;
     if (status === 'OPEN') f.status = { $in: BOOKING_OPEN };
     else if (status === 'ENQUIRY_OPEN') f.status = { $in: ['NEW', 'CONTACTED'] };
     else if (status) f.status = status;

@@ -245,6 +245,27 @@ describe('website booking → admin workflow', () => {
     assert.equal(noEmail.status, 400);
   });
 
+  test('quick-contact requests record their channel, locality and preferred start', async () => {
+    const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+    const wa = await pub.post('/public/requests', { type: 'CALLBACK', channel: 'WHATSAPP', contact: { name: 'Lakshmi', phone: '9840033333' }, cityId: ctx.city._id, localityId: ctx.adyar._id, serviceId: ctx.service._id, schedule: { preferredTime: 'Morning', startDate: today }, consent: true });
+    assert.equal(wa.status, 201, JSON.stringify(wa.body));
+    const call = await pub.post('/public/requests', { type: 'CALLBACK', channel: 'CALL_ME', contact: { name: 'Ravi', phone: '9840044444' }, consent: true });
+    assert.equal(call.status, 201, JSON.stringify(call.body));
+    // a locality from another city, an unknown channel and a far-off date are refused
+    assert.equal((await pub.post('/public/requests', { type: 'CALLBACK', channel: 'SMS', contact: { name: 'Ravi', phone: '9840044444' }, consent: true })).status, 400);
+    assert.equal((await pub.post('/public/requests', { type: 'CALLBACK', contact: { name: 'Ravi', phone: '9840044444' }, cityId: ctx.city._id, schedule: { startDate: '2099-01-01' }, consent: true })).status, 400);
+
+    const waList = await as('admin').get('/admin/website-requests?channel=WHATSAPP');
+    assert.equal(waList.status, 200);
+    const row = waList.body.data.find((r) => r.reference === wa.body.request.reference);
+    assert.ok(row, 'WhatsApp request listed under its channel');
+    assert.equal(row.location?.area, 'Adyar');
+    assert.ok(!waList.body.data.some((r) => r.reference === call.body.request.reference));
+    const forms = await as('admin').get('/admin/website-requests?channel=WEB_FORM');
+    assert.ok(!forms.body.data.some((r) => r.reference === wa.body.request.reference));
+    assert.ok(forms.body.data.length > 0, 'older requests without a channel count as website forms');
+  });
+
   test('admin and customer are notified without medical details', async () => {
     await new Promise((r) => setTimeout(r, 300));
     const res = await as('admin').get('/notifications');
@@ -325,7 +346,7 @@ describe('website booking → admin workflow', () => {
     assert.equal(rej.status, 200);
     assert.equal(rej.body.request.cancelReason, 'Patient needs hospital care');
     const enq = (await as('admin').get('/admin/website-requests?type=ENQUIRY&status=ENQUIRY_OPEN')).body;
-    assert.equal(enq.total, 2);
+    assert.equal(enq.total, 4); // callback + contact + the two quick-contact requests
     const e = await as('admin').patch(`/admin/website-requests/${enq.data[0]._id}`, { status: 'CONFIRMED' });
     assert.equal(e.status, 409);
     assert.equal((await as('admin').patch(`/admin/website-requests/${enq.data[0]._id}`, { status: 'CLOSED' })).status, 200);

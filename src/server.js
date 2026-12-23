@@ -13,7 +13,7 @@ async function main() {
   const io = initSocket(server);
   const stopJobs = startJobs();
 
-  server.listen(env.PORT, () => logger.info({ port: env.PORT, env: env.NODE_ENV }, 'HomeCare API listening'));
+  server.listen(env.PORT, () => logger.info({ port: env.PORT, env: env.NODE_ENV }, 'Clinician India API listening'));
 
   const shutdown = async (signal) => {
     logger.info({ signal }, 'Shutting down');
