@@ -5,7 +5,7 @@
  *   SUPER_ADMIN (or unset)  everything, including the admin team
  *   ADMIN                   everything except managing the admin team
  *   BOOKING_COORDINATOR     website bookings & enquiries, nurse assignment
- *   NURSE_MANAGER           nurse website profiles, nurse assignment, read bookings
+ *   NURSE_MANAGER           nurse website profiles, nurse assignment, read bookings, job applications
  *   CONTENT_MANAGER         website content, testimonials, images, cities & localities, service pages
  *
  * Limited roles are kept out of the clinical system: `limitedAdminGuard` (mounted right after
@@ -19,10 +19,10 @@ export const ADMIN_ROLES = ['SUPER_ADMIN', 'ADMIN', 'BOOKING_COORDINATOR', 'NURS
 export const LIMITED_ADMIN_ROLES = ['BOOKING_COORDINATOR', 'NURSE_MANAGER', 'CONTENT_MANAGER'];
 
 export const PERMISSIONS = {
-  SUPER_ADMIN: ['dashboard', 'bookings', 'bookings.view', 'bookings.assign', 'nurses', 'locations', 'pricing', 'content', 'team'],
-  ADMIN: ['dashboard', 'bookings', 'bookings.view', 'bookings.assign', 'nurses', 'locations', 'pricing', 'content'],
+  SUPER_ADMIN: ['dashboard', 'bookings', 'bookings.view', 'bookings.assign', 'nurses', 'locations', 'pricing', 'content', 'careers', 'team'],
+  ADMIN: ['dashboard', 'bookings', 'bookings.view', 'bookings.assign', 'nurses', 'locations', 'pricing', 'content', 'careers'],
   BOOKING_COORDINATOR: ['dashboard', 'bookings', 'bookings.view', 'bookings.assign'],
-  NURSE_MANAGER: ['dashboard', 'bookings.view', 'bookings.assign', 'nurses'],
+  NURSE_MANAGER: ['dashboard', 'bookings.view', 'bookings.assign', 'nurses', 'careers'],
   CONTENT_MANAGER: ['dashboard', 'content', 'locations'],
 };
 

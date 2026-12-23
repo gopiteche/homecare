@@ -10,6 +10,7 @@ import { idParam, objectId, validate } from '../middleware/common.js';
 import { audit } from '../services/auditService.js';
 import { notify } from '../services/notificationService.js';
 import { onlineUserIds } from '../services/realtime.js';
+import { sendWebsiteMessage } from '../services/messagingService.js';
 import { ACCOUNT_STATUS, CONSULT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 
@@ -438,6 +439,14 @@ const SETTINGS_SCHEMA = z.object({
   currency: z.string().length(3).optional(),
   missedVisitGraceHours: z.number().min(0).max(24).optional(),
   requireOtpForStaff: z.boolean().optional(),
+  // Where the team is told about new website requests (private: not part of the public "website" setting)
+  bookingAlerts: z
+    .object({
+      emails: z.array(z.string().trim().toLowerCase().email('Enter a valid email address').max(120)).max(5).optional(),
+      phones: z.array(z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a 10-digit Indian mobile number')).max(5).optional(),
+      phoneChannel: z.enum(['SMS', 'WHATSAPP']).optional(),
+    })
+    .optional(),
   // Public website (CareNest) contact details and service areas, served by GET /public/site
   website: z
     .object({
@@ -487,6 +496,30 @@ adminRouter.put('/settings', validate({ body: SETTINGS_SCHEMA }), async (req, re
   await audit(req, 'SETTINGS_UPDATE', 'Setting', undefined, Object.fromEntries(Object.entries(req.body).map(([k, v]) => [k, { to: v }])));
   const rows = await Setting.find();
   res.json({ settings: Object.fromEntries(rows.map((r) => [r.key, r.value])) });
+});
+
+/** Send a test message to every booking-alert address, so the team can check they arrive. */
+adminRouter.post('/settings/booking-alerts/test', async (req, res) => {
+  const cfg = (await Setting.findOne({ key: 'bookingAlerts' }))?.value || {};
+  const text = 'Test alert from your Clinician India admin portal. New website bookings will be announced like this.';
+  const targets = [
+    ...(cfg.emails || []).map((to) => ({ channel: 'EMAIL', to, subject: 'Test booking alert', text })),
+    ...(cfg.phones || []).map((p) => ({ channel: cfg.phoneChannel === 'WHATSAPP' ? 'WHATSAPP' : 'SMS', to: `+91${p}`, text })),
+  ];
+  const results = [];
+  for (const m of targets) {
+    let status;
+    let error;
+    try {
+      status = await sendWebsiteMessage({ ...m, template: 'staff_alert_test' });
+    } catch (err) {
+      status = 'FAILED';
+      error = String(err.message || err).slice(0, 200);
+    }
+    results.push({ channel: m.channel, to: m.to, status, error });
+  }
+  await audit(req, 'BOOKING_ALERT_TEST', 'Setting', undefined, { sent: results.length });
+  res.json({ results });
 });
 
 /* ---------- service pricing lookup used by billing UI */

@@ -26,7 +26,7 @@ import { emitToRole } from '../services/realtime.js';
 import { logger } from '../config/logger.js';
 import { websiteContent } from './websiteContent.js';
 import { label, STATUS_PUBLIC_MESSAGE } from '../services/bookingStatus.js';
-import { notifyCustomer } from '../services/websiteNotifications.js';
+import { alertStaff, notifyCustomer } from '../services/websiteNotifications.js';
 import {
   PUBLIC_NURSE_FILTER,
   activePackages,
@@ -178,7 +178,7 @@ async function websiteSettings() {
   return { organizationName: s.organizationName || null, supportPhone: s.supportPhone || null, ...(s.website || {}) };
 }
 
-/** Tell every active admin (in-app + push). Body names the service and city only – no patient details. */
+/** Tell every active admin (in-app + push + live), then the team's alert email/phones. Body names the service and city only – no patient details. */
 export async function alertAdmins(reqDoc) {
   try {
     const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE, adminRole: { $nin: ['CONTENT_MANAGER'] } }).select('_id');
@@ -190,7 +190,8 @@ export async function alertAdmins(reqDoc) {
     const title = `New website ${kind}`;
     const body = `${reqDoc.reference}${reqDoc.serviceName ? ` · ${reqDoc.serviceName}` : ''}${where}${reqDoc.schedule?.startDate ? ` · from ${reqDoc.schedule.startDate}` : ''}${est}`;
     await Promise.all(admins.map((a) => notify(a._id, { type: 'WEBSITE_REQUEST', title, body, data: { websiteRequestId: String(reqDoc._id) } })));
-    emitToRole(ROLES.ADMIN, 'admin:website-request', { _id: reqDoc._id, reference: reqDoc.reference, type: reqDoc.type });
+    emitToRole(ROLES.ADMIN, 'admin:website-request', { _id: reqDoc._id, reference: reqDoc.reference, type: reqDoc.type, title, body });
+    await alertStaff(reqDoc, title); // never throws
   } catch (err) {
     logger.error({ err }, 'Website request admin alert failed');
   }

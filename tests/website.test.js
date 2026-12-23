@@ -488,3 +488,45 @@ describe('website content (Admin › Website content)', () => {
     assert.ok(auditRes.body.data.some((a) => a.action === 'WEBSITE_CONTENT_RESET'));
   });
 });
+
+describe('booking alerts for the team (email / SMS / WhatsApp)', () => {
+  test('new requests alert the configured addresses without personal details; addresses stay private', async () => {
+    const bad = await as('admin').put('/admin/settings', { bookingAlerts: { emails: ['not-an-email'] } });
+    assert.equal(bad.status, 400);
+    const badPhone = await as('admin').put('/admin/settings', { bookingAlerts: { phones: ['12345'] } });
+    assert.equal(badPhone.status, 400);
+
+    const ok = await as('admin').put('/admin/settings', { bookingAlerts: { emails: ['Ops@Example.com'], phones: ['9876500000'], phoneChannel: 'WHATSAPP' } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body.settings.bookingAlerts.emails, ['ops@example.com']);
+
+    // Never served to the public website
+    const site = await pub.get('/public/site');
+    assert.ok(!JSON.stringify(site.body).includes('ops@example.com') && !JSON.stringify(site.body).includes('9876500000'));
+
+    const before = hook.length;
+    const res = await pub.post('/public/requests', { type: 'CALLBACK', channel: 'QUICK_BOOK', contact: { name: 'Meena Sundaram', phone: '9840055555' }, cityId: ctx.city._id, localityId: ctx.adyar._id, serviceId: ctx.service._id, schedule: { preferredTime: 'Morning', startDate: tomorrow() }, consent: true });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    const ref = res.body.request.reference;
+    const alerts = hook.slice(before).filter((m) => m.template === 'staff_alert');
+    const email = alerts.find((m) => m.channel === 'EMAIL');
+    const wa = alerts.find((m) => m.channel === 'WHATSAPP');
+    assert.ok(email && wa, JSON.stringify(hook.slice(before)));
+    assert.equal(email.to, 'ops@example.com');
+    assert.equal(wa.to, '+919876500000');
+    assert.match(email.subject, /New website quick booking/);
+    for (const m of [email, wa]) {
+      assert.ok(m.text.includes(ref));
+      assert.match(m.text, /\/enquiries\?open=[a-f0-9]{24}/);
+      assert.ok(!m.text.includes('Meena') && !m.text.includes('9840055555'), m.text);
+    }
+    const logged = await mongoose.connection.collection('messagelogs').countDocuments({ template: 'staff_alert' });
+    assert.ok(logged >= 2);
+
+    const test = await as('admin').post('/admin/settings/booking-alerts/test', {});
+    assert.equal(test.status, 200);
+    assert.deepEqual(test.body.results.map((r) => r.status), ['SENT', 'SENT']);
+
+    await as('admin').put('/admin/settings', { bookingAlerts: { emails: [], phones: [] } });
+  });
+});

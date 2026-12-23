@@ -24,6 +24,7 @@ import accountRoutes from './routes/account.js';
 import websiteRequestRoutes from './routes/websiteRequests.js';
 import websiteContentRoutes from './routes/websiteContent.js';
 import websiteAdminRoutes from './routes/websiteAdmin.js';
+import { adminCareers, publicCareers } from './routes/careers.js';
 import { limitedAdminGuard } from './middleware/adminAccess.js';
 
 export function createApp() {
@@ -50,6 +51,7 @@ export function createApp() {
   v1.use('/auth', authRoutes);
   v1.use('/', publicFileRouter);
   v1.use('/', publicRoutes); // CareNest website: /public/site, /public/services, /public/requests
+  v1.use('/', publicCareers); // /public/careers (vacancies, applications with resume upload)
   v1.use('/', accountRoutes); // CareNest family accounts and payments: /public/account/*, /public/payments/*
   // Everything below requires a valid access token
   v1.use(requireAuth);
@@ -65,6 +67,7 @@ export function createApp() {
   v1.use('/', nurseOperationsRoutes);
   v1.use('/admin/website-requests', websiteRequestRoutes);
   v1.use('/admin/website-content', websiteContentRoutes);
+  v1.use('/admin/website/careers', adminCareers);
   v1.use('/admin/website', websiteAdminRoutes);
   v1.use('/admin', adminRouter);
   v1.use('/', fileRoutes);

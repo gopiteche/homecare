@@ -7,3 +7,4 @@ export { Notification, AuditLog, Invoice, FileObject, Setting, nextSequence } fr
 export { LeaveRequest } from './LeaveRequest.js';
 export { WebsiteRequest } from './WebsiteRequest.js';
 export { City, Locality, PricingPackage, PricingRule, Testimonial, MediaAsset, MessageLog, BlogPost, WebsitePayment } from './website.js';
+export { JobOpening, JobApplication } from './Careers.js';

@@ -15,7 +15,7 @@
 import mongoose from 'mongoose';
 import { isProd } from '../config/env.js';
 import { connectDb, disconnectDb } from '../config/db.js';
-import { CareService, City, Locality, PricingPackage, PricingRule, ServiceCategory } from '../models/index.js';
+import { CareService, City, JobOpening, Locality, PricingPackage, PricingRule, ServiceCategory } from '../models/index.js';
 import { slugify } from '../services/websiteCatalog.js';
 
 const baseOnlyFlag = process.argv.includes('--base-only');
@@ -128,6 +128,50 @@ const RULES = [
   { name: 'Welcome discount', code: 'WELCOME5', type: 'DISCOUNT', calc: 'PERCENT', value: 5, description: 'Example promo code.' },
 ];
 
+/* Sample vacancies for development – shown on /careers with a "Sample vacancy" label until an admin edits or replaces them. No salaries. */
+const VACANCIES = [
+  {
+    title: 'Home Care Nurse', category: 'NURSING', employmentType: 'FULL_TIME', location: 'Chennai',
+    summary: 'Give planned nursing care to patients in their own homes – vital signs, medicines, wound care and family guidance.',
+    description: 'You will visit or stay with patients at home and follow the care plan agreed with the family and the patient\'s doctor. A care coordinator supports you on every assignment.',
+    responsibilities: ['Check and record vital signs', 'Give medicines and injections as prescribed', 'Wound care and dressings', 'Keep the daily care record and update the coordinator'],
+    qualifications: ['GNM or B.Sc Nursing', 'Registration with the Tamil Nadu Nurses and Midwives Council'],
+    experience: '1+ years in a hospital or home care',
+  },
+  {
+    title: 'Staff Nurse (ICU / Critical Care at Home)', category: 'NURSING', employmentType: 'FULL_TIME', location: 'Chennai, Coimbatore',
+    summary: 'Care for patients who need close monitoring at home after an ICU stay, working in shifts.',
+    description: 'Look after patients who need close monitoring at home – for example after an ICU stay – following the treating doctor\'s instructions, in day or night shifts.',
+    responsibilities: ['Monitor patients and equipment as instructed by the doctor', 'Tracheostomy, suction and feeding-tube care', 'Hand over clearly between shifts'],
+    qualifications: ['B.Sc Nursing or GNM', 'Valid nursing council registration', 'ICU or critical care experience'],
+    experience: '2+ years in ICU or critical care',
+  },
+  {
+    title: 'Healthcare Assistant', category: 'CARE', employmentType: 'FULL_TIME', location: 'Madurai, Trichy',
+    summary: 'Help patients with daily activities – bathing, mobility, meals and companionship – under a nurse\'s guidance.',
+    description: 'Support elderly and recovering patients with personal care and daily routines at home, working with the nursing team.',
+    responsibilities: ['Personal care and hygiene', 'Help with walking, transfers and positioning', 'Meals and medicine reminders', 'Report changes to the nurse or coordinator'],
+    qualifications: ['ANM, nursing assistant or caregiver certificate preferred', 'Kind, patient and reliable'],
+    experience: 'Freshers with training welcome',
+  },
+  {
+    title: 'Care Coordinator (Administrative Staff)', category: 'ADMIN', employmentType: 'FULL_TIME', location: 'Chennai',
+    summary: 'Be the family\'s point of contact – take bookings, plan schedules and match nurses to patients.',
+    description: 'Handle calls and website bookings, plan nurse schedules and keep families informed from the first call to the last visit.',
+    responsibilities: ['Answer calls, WhatsApp and website enquiries', 'Plan schedules and assign nurses', 'Keep records up to date in the admin portal'],
+    qualifications: ['Any degree', 'Good spoken Tamil and English', 'Comfortable with computers'],
+    experience: '1+ years in customer service or healthcare administration',
+  },
+  {
+    title: 'Part-time Physiotherapist', category: 'OTHER', employmentType: 'PART_TIME', location: 'Coimbatore',
+    summary: 'Home physiotherapy visits for patients recovering from surgery, stroke or injury.',
+    description: 'Visit patients at home for physiotherapy sessions planned with their doctor, and teach families simple exercises between visits.',
+    responsibilities: ['Assess and treat patients at home', 'Plan and record sessions', 'Teach safe exercises to families'],
+    qualifications: ['BPT or MPT', 'Registration as required in Tamil Nadu'],
+    experience: '1+ years',
+  },
+];
+
 async function upsert(Model, filter, values) {
   return Model.findOneAndUpdate(filter, { $setOnInsert: values }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
 }
@@ -185,6 +229,13 @@ export async function seedWebsite({ demoCoverage = false, hideOthers = false, ba
   for (const r of baseOnly ? [] : RULES) {
     await upsert(PricingRule, { name: r.name, isSample: true }, { ...r, isSample: true });
     out.rules++;
+  }
+  out.vacancies = 0;
+  for (const [i, v] of baseOnly ? [] : VACANCIES.entries()) {
+    const slug = slugify(v.title);
+    // Only create: never overwrite a vacancy the admin has edited (an edit clears isSample).
+    if (!(await JobOpening.exists({ slug }))) await JobOpening.create({ ...v, slug, order: i, show: true, isSample: true });
+    out.vacancies++;
   }
   log(`seed:website → ${JSON.stringify(out)}${demoCoverage ? ' (demo coverage ON)' : ' (localities NOT serviceable – confirm coverage in Admin › Locations)'}`);
   return out;

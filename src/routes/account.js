@@ -31,7 +31,7 @@ import { issueOtp, verifyOtp } from '../services/otpService.js';
 import { notify } from '../services/notificationService.js';
 import { emitToRole } from '../services/realtime.js';
 import { label, STATUS_PUBLIC_MESSAGE, transitionError } from '../services/bookingStatus.js';
-import { notifyCustomer } from '../services/websiteNotifications.js';
+import { alertStaff, notifyCustomer } from '../services/websiteNotifications.js';
 import { completeTestPayment, createOrder, handleWebhook, outstanding, publicPaymentConfig, verifyCheckout } from '../services/paymentService.js';
 import { istToday, mobile, publicNurseName } from './public.js';
 import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
@@ -80,10 +80,11 @@ async function alertCoordinators(r, title, body) {
   try {
     const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE, adminRole: { $nin: ['CONTENT_MANAGER'] } }).select('_id');
     await Promise.all(admins.map((a) => notify(a._id, { type: 'WEBSITE_REQUEST', title, body, data: { websiteRequestId: String(r._id) } })));
-    emitToRole(ROLES.ADMIN, 'admin:website-request', { _id: r._id, reference: r.reference, type: r.type });
+    emitToRole(ROLES.ADMIN, 'admin:website-request', { _id: r._id, reference: r.reference, type: r.type, title, body });
   } catch (err) {
     logger.error({ err }, 'Coordinator alert failed');
   }
+  await alertStaff(r, title); // the family's free-text reason stays in the portal
 }
 
 // Only system-written notes meant for the family appear in their timeline; coordinators' notes stay internal.

@@ -194,3 +194,55 @@ export async function notifyCustomer(r, templateKey, extra = {}) {
     logger.error({ err }, 'Website customer notification failed');
   }
 }
+
+/* ------------------------------------------------------------------ staff alerts */
+
+/**
+ * Tell the business's own team about a new or changed request by email and SMS/WhatsApp, to the
+ * addresses in the private Setting "bookingAlerts" ({ emails, phones, phoneChannel }). Not part of
+ * the public "website" setting, so the addresses are never served to the site.
+ *
+ * The message is built here from safe fields only – reference, kind, service, city, start date and
+ * a link to the admin portal. No patient name, contact details, condition or free text: email and
+ * SMS are not a secure channel, and the full request stays behind the admin sign-in.
+ * Never throws; every send is recorded in MessageLog.
+ */
+export async function alertStaff(r, title) {
+  try {
+    const cfg = (await Setting.findOne({ key: 'bookingAlerts' }))?.value || {};
+    const emails = cfg.emails || [];
+    const phones = cfg.phones || [];
+    if (!emails.length && !phones.length) return;
+    const page = r.type === 'BOOKING' ? 'website-requests' : 'enquiries';
+    const link = `${env.ADMIN_PORTAL_URL.replace(/\/$/, '')}/${page}?open=${r._id}`;
+    const facts = [
+      r.serviceName && `Service: ${r.serviceName}`,
+      r.location?.city && `City: ${[r.location.area, r.location.city].filter(Boolean).join(', ')}`,
+      r.schedule?.startDate && `Start: ${r.schedule.startDate}${r.schedule.preferredTime ? ` · ${r.schedule.preferredTime}` : ''}`,
+      r.pricing?.total ? `Estimate: ${inr(r.pricing.total)}` : r.pricing?.isCustomQuote ? 'Estimate: custom quote' : null,
+    ].filter(Boolean);
+    const short = [r.reference, r.serviceName, r.location?.city].filter(Boolean).join(' · ');
+    const sends = [
+      ...emails.map((to) => ({
+        channel: 'EMAIL',
+        to,
+        subject: `${title} – ${r.reference}`,
+        text: `${title}\n\nReference: ${r.reference}\n${facts.join('\n')}\n\nOpen it in the admin portal to see the family's details and respond:\n${link}\n\nFor privacy, contact and patient details are shown only in the admin portal.`,
+      })),
+      ...phones.map((p) => ({ channel: cfg.phoneChannel === 'WHATSAPP' ? 'WHATSAPP' : 'SMS', to: `+91${p}`, text: `${title}: ${short}. Open: ${link}` })),
+    ];
+    for (const m of sends) {
+      let status;
+      let error;
+      try {
+        status = await sendWebsiteMessage({ ...m, template: 'staff_alert' });
+      } catch (err) {
+        status = 'FAILED';
+        error = String(err.message || err).slice(0, 200);
+      }
+      await MessageLog.create({ websiteRequestId: r._id, channel: m.channel, to: mask(m.to), template: 'staff_alert', status, error });
+    }
+  } catch (err) {
+    logger.error({ err }, 'Staff alert failed');
+  }
+}
