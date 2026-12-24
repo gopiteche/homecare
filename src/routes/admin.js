@@ -11,7 +11,8 @@ import { audit } from '../services/auditService.js';
 import { notify } from '../services/notificationService.js';
 import { onlineUserIds } from '../services/realtime.js';
 import { attentionItems } from '../services/automationService.js';
-import { istDay, istMonth, leaveBalance, leaveConflicts, leaveDate, monthBounds, monthReport, todaySnapshot } from '../services/workforceService.js';
+import { leaveBalance, decideLeave } from '../services/leaveService.js';
+import { istDay, istMonth, leaveConflicts, monthBounds, monthReport, todaySnapshot } from '../services/workforceService.js';
 import { sendWebsiteMessage } from '../services/messagingService.js';
 import { ACCOUNT_STATUS, CONSULT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
@@ -444,33 +445,8 @@ adminRouter.patch(
   '/leaves/:id',
   validate({ params: idParam, body: z.object({ status: z.enum(['APPROVED', 'REJECTED']), reviewNote: z.string().max(500).optional() }) }),
   async (req, res) => {
-    const leave = await LeaveRequest.findById(req.params.id);
-    if (!leave) throw notFound('Leave request not found');
-    if (leave.status !== 'PENDING') throw conflict('Only pending leave requests can be reviewed');
-    if (req.body.status === 'APPROVED') {
-      const overlapping = await LeaveRequest.exists({
-        _id: { $ne: leave._id },
-        nurseId: leave.nurseId,
-        status: 'APPROVED',
-        startDate: { $lte: leave.endDate },
-        endDate: { $gte: leave.startDate },
-      });
-      if (overlapping) throw conflict('This leave overlaps an already approved leave');
-    }
-    const updated = await LeaveRequest.findOneAndUpdate(
-      { _id: leave._id, status: 'PENDING' },
-      { $set: { status: req.body.status, reviewNote: req.body.reviewNote, reviewedBy: req.user._id, reviewedAt: new Date() } },
-      { returnDocument: 'after' },
-    ).populate('nurseId', 'name employeeId').populate('reviewedBy', 'name');
-    if (!updated) throw conflict('Leave request has already been reviewed');
-    await audit(req, `LEAVE_${req.body.status}`, 'LeaveRequest', updated._id, { status: { from: 'PENDING', to: updated.status } });
+    const updated = await decideLeave(req.params.id, { status: req.body.status, note: req.body.reviewNote, userId: req.user._id, req });
     const approved = updated.status === 'APPROVED';
-    notify(updated.nurseId._id, {
-      type: approved ? 'LEAVE_APPROVED' : 'LEAVE_REJECTED',
-      title: approved ? 'Leave approved' : 'Leave not approved',
-      body: `${leaveDate(updated.startDate)} to ${leaveDate(updated.endDate)}${updated.reviewNote ? ` · ${updated.reviewNote}` : ''}`,
-      data: { leaveId: String(updated._id) },
-    }).catch(() => {});
     const conflicts = approved ? await leaveConflicts(updated) : [];
     res.json({ leave: updated, conflicts });
   },

@@ -149,17 +149,21 @@ describe('nurse checks', () => {
     const w = await api('admin').put(`/admin/nurses/${seedData.nurse2._id}/work`, { shiftId: sh.body.shift._id, maxVisitsPerDay: 1, weeklyOff: [6], skills: ['wound care', 'IV'] });
     assert.equal(w.status, 200, JSON.stringify(w.body));
     assert.deepEqual(w.body.work.skills, ['WOUND_CARE', 'IV']);
-    const day = futureDays('09:00').find((d) => S.weekdayOf(d) !== 6);
-    const late = await S.checkNurse(seedData.nurse2._id, S.atIst(day, '15:00'), S.atIst(day, '16:00'));
-    assert.equal(late.reason, 'OUTSIDE_SHIFT');
-    await M.Visit.create({ patientId: p(2), nurseId: seedData.nurse2._id, scheduledStart: S.atIst(day, '08:00'), scheduledEnd: S.atIst(day, '08:30') });
-    const full = await S.checkNurse(seedData.nurse2._id, S.atIst(day, '10:00'), S.atIst(day, '10:30'));
-    assert.equal(full.reason, 'NURSE_FULL');
-    assert.equal(full.soft, true);
-    const busy = await S.checkNurse(seedData.nurse2._id, S.atIst(day, '08:15'), S.atIst(day, '08:45'));
-    assert.equal(busy.reason, 'NURSE_BUSY');
-    assert.equal(busy.soft, false);
-    await api('admin').put(`/admin/nurses/${seedData.nurse2._id}/work`, { shiftId: null, maxVisitsPerDay: null, weeklyOff: [] });
+    // Not today: the seed gives nurse2 a visit at 10:00 today (this failed when run before 9 am).
+    const day = futureDays('09:00').find((d) => S.weekdayOf(d) !== 6 && d !== W.istDay(new Date()));
+    try {
+      const late = await S.checkNurse(seedData.nurse2._id, S.atIst(day, '15:00'), S.atIst(day, '16:00'));
+      assert.equal(late.reason, 'OUTSIDE_SHIFT');
+      await M.Visit.create({ patientId: p(2), nurseId: seedData.nurse2._id, scheduledStart: S.atIst(day, '08:00'), scheduledEnd: S.atIst(day, '08:30') });
+      const full = await S.checkNurse(seedData.nurse2._id, S.atIst(day, '10:00'), S.atIst(day, '10:30'));
+      assert.equal(full.reason, 'NURSE_FULL');
+      assert.equal(full.soft, true);
+      const busy = await S.checkNurse(seedData.nurse2._id, S.atIst(day, '08:15'), S.atIst(day, '08:45'));
+      assert.equal(busy.reason, 'NURSE_BUSY');
+      assert.equal(busy.soft, false);
+    } finally {
+      await api('admin').put(`/admin/nurses/${seedData.nurse2._id}/work`, { shiftId: null, maxVisitsPerDay: null, weeklyOff: [] });
+    }
   });
 
   test('moving a visit onto another visit is refused; a soft clash needs confirming', async () => {

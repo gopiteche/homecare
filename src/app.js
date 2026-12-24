@@ -29,6 +29,7 @@ import { limitedAdminGuard } from './middleware/adminAccess.js';
 import adminPlatformRoutes from './routes/adminPlatform.js';
 import adminSchedulingRoutes from './routes/adminScheduling.js';
 import adminFieldworkRoutes from './routes/adminFieldwork.js';
+import { adminPayroll, nursePay, publicPay } from './routes/payroll.js';
 import fieldworkRoutes from './routes/fieldwork.js';
 import { actionGuard } from './middleware/actionPolicy.js';
 
@@ -58,6 +59,7 @@ export function createApp() {
   v1.use('/', publicRoutes); // CareNest website: /public/site, /public/services, /public/requests
   v1.use('/', publicCareers); // /public/careers (vacancies, applications with resume upload)
   v1.use('/', accountRoutes); // CareNest family accounts and payments: /public/account/*, /public/payments/*
+  v1.use('/', publicPay); // payslip PDF from a 5-minute link made in the app
   // Everything below requires a valid access token
   v1.use(requireAuth);
   v1.use(limitedAdminGuard); // website-only admin roles never reach clinical routes
@@ -72,6 +74,7 @@ export function createApp() {
   v1.use('/dashboard', dashboardRouter);
   v1.use('/', nurseOperationsRoutes);
   v1.use('/', fieldworkRoutes); // duty, SOS, corrections, kit bag, offline sync (nurse)
+  v1.use('/', nursePay); // own payslips and salary estimate (nurse)
   v1.use('/admin/website-requests', websiteRequestRoutes);
   v1.use('/admin/website-content', websiteContentRoutes);
   v1.use('/admin/website/careers', adminCareers);
@@ -79,6 +82,7 @@ export function createApp() {
   v1.use('/admin', adminPlatformRoutes); // rules, permissions, staff phones
   v1.use('/admin', adminSchedulingRoutes); // holidays, shifts, schedule, nurse work, patient pin and limits
   v1.use('/admin', adminFieldworkRoutes); // live map, SOS, phone checks, corrections, kits
+  v1.use('/admin', adminPayroll); // leave types and balances, salary, payroll
   v1.use('/admin', adminRouter);
   v1.use('/', fileRoutes);
   app.use('/api/v1', v1);

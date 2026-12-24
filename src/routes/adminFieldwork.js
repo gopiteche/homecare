@@ -8,6 +8,8 @@ import {
   AttendanceCorrection, AttendanceDay, BagCount, IntegrityFlag, KitItem, KitRequest, KitTemplate, MOVEMENT_TYPES, SosEvent, StockLocation, StockMovement, User, Visit,
 } from '../models/index.js';
 import { idParam, objectId, validate } from '../middleware/common.js';
+import { requireRole } from '../middleware/auth.js';
+import { ROLES } from '../utils/constants.js';
 import { audit } from '../services/auditService.js';
 import { closeDay, decideCorrection, markDayReviewed } from '../services/attendanceClose.js';
 import { decideSos, liveMap, trail } from '../services/dutyService.js';
@@ -20,6 +22,7 @@ import { istDay, istDayStart } from '../services/workforceService.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 
 const router = Router();
+router.use(requireRole(ROLES.ADMIN));
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 
 /* ------------------------------------------------------------------ live map, SOS */

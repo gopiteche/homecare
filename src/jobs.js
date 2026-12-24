@@ -6,6 +6,8 @@ import { runDailyDigest, runExpiryReminders, runVisitAlerts } from './services/a
 import { generatePlans } from './services/scheduleService.js';
 import { runNightlyClose } from './services/attendanceClose.js';
 import { autoEndDuties } from './services/dutyService.js';
+import { openLeaveYear } from './services/leaveService.js';
+import { runPayrollJobs } from './services/payroll/runService.js';
 import { Consultation } from './models/index.js';
 import { CONSULT_STATUS } from './utils/constants.js';
 
@@ -59,6 +61,16 @@ export function startJobs() {
   every(15 * 60_000, 'duty-auto-end', async () => {
     const r = await autoEndDuties();
     if (r.ended) logger.info(r, 'Duty switched off automatically');
+  });
+  // Payroll: tonight's salary estimate, last month's draft on the draft day, and changes to
+  // locked months turned into adjustments. Each step does its work once a day.
+  every(30 * 60_000, 'payroll', async () => {
+    const r = await runPayrollJobs();
+    if (r.draft || r.afterLock?.created) logger.info(r, 'Payroll jobs');
+  });
+  // Leave balances for the year (carry-forward), opened once a day; does nothing after the first.
+  every(12 * 60 * 60_000, 'leave-year', async () => {
+    await openLeaveYear();
   });
   // Accepted calls that never connected (both apps died) are closed after 10 minutes.
   every(60_000, 'stale-accepted', async () => {

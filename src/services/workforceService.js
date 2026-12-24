@@ -24,7 +24,6 @@ import { ACCOUNT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 
 const V = VISIT_STATUS;
 export const IST_OFFSET_MS = 330 * 60_000;
-export const LEAVE_TYPES = ['ANNUAL', 'SICK', 'EMERGENCY', 'OTHER'];
 
 /** 'YYYY-MM-DD' of an instant in IST. */
 export const istDay = (d) => new Date(new Date(d).getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
@@ -58,6 +57,10 @@ export function leaveDays(leave) {
   return daysBetween(first, new Date(Date.parse(`${last}T00:00:00Z`) + 86400000).toISOString().slice(0, 10));
 }
 
+/** Days a leave takes (stored on requests since Phase 4; every calendar day for older ones). */
+export const datesOf = (l) => (Array.isArray(l.dates) && l.days !== undefined && l.days !== null ? l.dates : leaveDays(l));
+export const daysOf = (l) => (l.days !== undefined && l.days !== null ? l.days : leaveDays(l).length);
+
 /** Attendance and leave rules from Settings (rules registry), in the shape this service uses. */
 export async function getPolicy() {
   const [att, leave] = await Promise.all([getRules('attendance'), getRules('leave')]);
@@ -66,7 +69,6 @@ export async function getPolicy() {
     halfDayUnderHours: att.halfDayUnderHours ?? 0,
     overtimeAfterHours: att.overtimeAfterHours ?? 9,
     checkoutReminderMinutes: att.checkoutReminderMinutes,
-    leaveEntitlements: { ANNUAL: leave.annualDays, SICK: leave.sickDays, EMERGENCY: leave.emergencyDays, OTHER: leave.otherDays },
     weeklyOff: leave.weeklyOff || [],
     isDefault: att._isDefault && leave._isDefault,
     versions: { attendance: att._version, leave: leave._version },
@@ -85,7 +87,7 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
   const offDays = new Set(weeklyOff?.length ? weeklyOff : policy.weeklyOff || []);
   const today = istDay(now);
   const leaveByDay = new Map();
-  for (const l of leaves) for (const d of leaveDays(l)) if (!leaveByDay.has(d)) leaveByDay.set(d, l.type);
+  for (const l of leaves) for (const d of datesOf(l)) if (!leaveByDay.has(d)) leaveByDay.set(d, { type: l.type, half: l.halfDay || null });
 
   const byDay = new Map(days.map((d) => [d, []]));
   for (const v of visits) {
@@ -107,7 +109,8 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     const firstWorked = worked[0];
     const late = firstWorked ? lateMinutes(firstWorked) : null;
     const minutes = worked.reduce((s, v) => s + workedMinutes(v), 0);
-    const leaveType = leaveByDay.get(day);
+    const leaveOn = leaveByDay.get(day);
+    const leaveType = leaveOn?.type;
     const firstIn = firstWorked?.checkIn?.at;
     const lastOut = worked.map((v) => v.checkOut?.at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b)).pop();
     const span = firstIn && lastOut ? Math.max(0, Math.round((new Date(lastOut) - new Date(firstIn)) / 60000)) : null;
@@ -118,7 +121,8 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     let status;
     if (worked.length) {
       const half = policy.halfDayUnderHours > 0 && day < today && dayLength !== null && dayLength < policy.halfDayUnderHours * 60;
-      status = half ? 'HALF_DAY' : late !== null && late > policy.lateGraceMinutes ? 'LATE' : 'PRESENT';
+      // Worked on a half-day leave: half a day worked, half on leave.
+      status = half || leaveOn?.half ? 'HALF_DAY' : late !== null && late > policy.lateGraceMinutes ? 'LATE' : 'PRESENT';
     }
     else if (leaveType) status = 'LEAVE';
     else if (live.length && day < today) status = 'ABSENT';
@@ -132,9 +136,10 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     if (worked.length) t.overtimeMinutes += overtime;
     if (status === 'LATE') t.lateDays += 1;
     if (status === 'ABSENT') t.absentDays += 1;
-    if (status === 'LEAVE') {
-      t.leaveDays += 1;
-      t.leaveByType[leaveType] = (t.leaveByType[leaveType] || 0) + 1;
+    if (status === 'LEAVE' || (status === 'HALF_DAY' && leaveOn?.half)) {
+      const n = leaveOn.half ? 0.5 : 1;
+      t.leaveDays += n;
+      t.leaveByType[leaveType] = (t.leaveByType[leaveType] || 0) + n;
     }
     if (status === 'OFF' || status === 'WEEKLY_OFF') t.offDays += 1;
     if (status === 'HOLIDAY') t.holidays += 1;
@@ -159,7 +164,8 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     return {
       date: day,
       status,
-      leaveType: status === 'LEAVE' ? leaveType : undefined,
+      leaveType: status === 'LEAVE' || leaveOn?.half ? leaveType : undefined,
+      leaveHalf: leaveOn?.half || undefined,
       holiday: holidays.get(day),
       firstIn,
       lastOut,
@@ -232,7 +238,7 @@ export async function monthReport(month, { nurseIds } = {}) {
   const ids = nurses.map((n) => n._id);
   const [visits, leaves, policy, holidayRows, closedRows, duties] = await Promise.all([
     Visit.find({ nurseId: { $in: ids }, scheduledStart: { $gte: from, $lt: to } }).select(VISIT_FIELDS).lean(),
-    LeaveRequest.find({ nurseId: { $in: ids }, status: 'APPROVED', startDate: { $lt: to }, endDate: { $gte: from } }).select('nurseId type startDate endDate').lean(),
+    LeaveRequest.find({ nurseId: { $in: ids }, status: 'APPROVED', startDate: { $lt: to }, endDate: { $gte: from } }).select('nurseId type startDate endDate dates days halfDay unpaidDates').lean(),
     getPolicy(),
     Holiday.find({ date: { $gte: days[0], $lte: days[days.length - 1] } }).select('date name').lean(),
     AttendanceDay.find({ nurseId: { $in: ids }, date: { $gte: days[0], $lte: days[days.length - 1] } }).select('nurseId date autoFixes needsReview').lean(),
@@ -262,34 +268,9 @@ export async function monthReport(month, { nurseIds } = {}) {
   };
 }
 
-/** Leave used and left this calendar year, by type. Pending requests are shown separately. */
-export async function leaveBalance(nurseId, year = Number(istMonth().slice(0, 4))) {
-  const from = istDayStart(`${year}-01-01`);
-  const to = istDayStart(`${year + 1}-01-01`);
-  const [leaves, policy] = await Promise.all([
-    LeaveRequest.find({ nurseId, status: { $in: ['APPROVED', 'PENDING'] }, startDate: { $lt: to }, endDate: { $gte: from } }).select('type status startDate endDate').lean(),
-    getPolicy(),
-  ]);
-  const used = {};
-  const pending = {};
-  for (const l of leaves) {
-    const n = leaveDays(l).filter((d) => d.startsWith(String(year))).length;
-    const bucket = l.status === 'APPROVED' ? used : pending;
-    bucket[l.type] = (bucket[l.type] || 0) + n;
-  }
-  return {
-    year,
-    isDefaultPolicy: policy.isDefault,
-    types: LEAVE_TYPES.map((type) => {
-      const entitled = policy.leaveEntitlements[type] ?? 0;
-      return { type, entitled, used: used[type] || 0, pending: pending[type] || 0, remaining: Math.max(0, entitled - (used[type] || 0)) };
-    }),
-  };
-}
-
 /** Scheduled or in-progress visits that fall inside a leave: these need another nurse. */
 export async function leaveConflicts(leave) {
-  const days = new Set(leaveDays(leave));
+  const days = new Set(datesOf(leave));
   const visits = await Visit.find({
     nurseId: leave.nurseId?._id || leave.nurseId,
     status: { $in: [V.SCHEDULED, V.STARTED] },

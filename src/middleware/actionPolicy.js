@@ -72,6 +72,14 @@ export const POLICY = [
   [WRITE, /^\/admin\/attendance\/(corrections\/[^/]+|day\/review|close)$/, 'attendance.approve'],
   [READ, /^\/admin\/kits(\/.*)?$/, ANY_ADMIN],
   [WRITE, /^\/admin\/kits(\/.*)?$/, 'kits.manage'],
+  // Phase 4: leave and payroll
+  [READ, /^\/admin\/leave-types$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/leave-types(\/[^/]+)?$/, 'rules.edit'],
+  [READ, /^\/admin\/leave-balances$/, 'attendance.review'],
+  [WRITE, /^\/admin\/leave-balances\/adjust$/, 'leave.approve'],
+  [WRITE, /^\/admin\/payroll\/runs\/[^/]+\/(approve|reopen|lock)$/, 'payroll.approve'], // Super Admin only
+  [READ, /^\/admin\/payroll(\/.*)?$/, 'payroll.view'],
+  [WRITE, /^\/admin\/payroll(\/.*)?$/, 'payroll.manage'],
 ];
 
 /** Website admin modules have their own permission system (adminAccess.js). */

@@ -6,7 +6,7 @@
  *  - "needs attention": a live list of what an administrator should act on
  * Notifications carry names of staff and patient codes only, never clinical details.
  */
-import { AttendanceCorrection, AttendanceDay, CaregiverLink, Device, IntegrityFlag, LeaveRequest, Patient, Setting, SosEvent, User, Visit, VisitNeed } from '../models/index.js';
+import { AttendanceCorrection, AttendanceDay, CaregiverLink, Device, IntegrityFlag, LeaveRequest, Patient, PayrollRun, Setting, SosEvent, User, Visit, VisitNeed } from '../models/index.js';
 import { FLAG_TEXT } from './integrityService.js';
 import { kitAlerts } from './kitService.js';
 import { ACCOUNT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
@@ -196,7 +196,7 @@ export async function attentionItems(now = new Date()) {
       kind: isPending ? 'LEAVE_PENDING' : 'LEAVE_CLASH',
       severity: clashes.length ? 'high' : 'medium',
       title: isPending ? `Leave request · ${fullName(l.nurseId?.name)}` : `Reassign visits · ${fullName(l.nurseId?.name)} is on leave`,
-      detail: `${leaveDate(l.startDate)} to ${leaveDate(l.endDate)}${clashes.length ? ` · ${clashes.length} visit${clashes.length === 1 ? '' : 's'} need another nurse` : ''}`,
+      detail: `${l.type ? `${l.type.toLowerCase()} · ` : ''}${leaveDate(l.startDate)}${leaveDate(l.startDate) === leaveDate(l.endDate) ? '' : ` to ${leaveDate(l.endDate)}`}${l.halfDay ? ` (half day ${l.halfDay})` : ''}${clashes.length ? ` · ${clashes.length} visit${clashes.length === 1 ? '' : 's'} need another nurse` : ''}${isPending && l.check?.reasons?.length ? ` · ${l.check.reasons.filter((r) => !/visit/.test(r)).slice(0, 2).join(' · ')}` : ''}`.replace(/ · $/, ''),
       leaveId: l._id,
       nurseId: l.nurseId?._id,
       conflicts: clashes.length,
@@ -234,6 +234,11 @@ export async function attentionItems(now = new Date()) {
   for (const v of kits.overuse.slice(0, 10)) items.push({ kind: 'KIT_OVERUSE', severity: 'low', title: `More kit used than listed · ${v.patientId?.patientCode}`, detail: `${fullName(v.nurseId?.name)} · ${istDay(v.checkOut.at)}`, visitId: v._id, nurseId: v.nurseId?._id });
   for (const c of kits.counts) items.push({ kind: 'BAG_COUNT', severity: 'low', title: `Bag count to approve · ${fullName(c.nurseId?.name)}`, detail: `${c.lines.filter((l) => l.counted !== l.expected).length} difference(s)`, countId: c._id, nurseId: c.nurseId?._id });
   for (const r of kits.requests) items.push({ kind: 'KIT_REQUEST', severity: 'low', title: `Kit refill · ${fullName(r.nurseId?.name)}`, detail: r.lines.map((l) => `${l.itemId?.name} × ${l.qty}`).join(', ').slice(0, 100), requestId: r._id, nurseId: r.nurseId?._id });
+
+  // Payroll waiting for the Super Admin (no amounts here: every admin sees this list).
+  for (const r of await PayrollRun.find({ status: 'DRAFT' }).select('month totals').lean()) {
+    items.push({ kind: 'PAYROLL_DRAFT', severity: r.totals?.anomalies ? 'medium' : 'low', title: `Payroll ${r.month} to approve`, detail: `${r.totals?.count || 0} payslip(s)${r.totals?.anomalies ? ` · ${r.totals.anomalies} thing(s) to check` : ''}${r.totals?.skipped ? ` · ${r.totals.skipped} nurse(s) without a salary` : ''}`, month: r.month });
+  }
 
   for (const d of newPhones) {
     items.push({ kind: 'DEVICE_PENDING', severity: 'low', title: `New phone · ${fullName(d.userId?.name)}`, detail: `${d.deviceName || 'Unknown phone'} · first used ${istDay(d.firstSeenAt)} ${hhmm(d.firstSeenAt)}`, deviceId: d._id, userId: d.userId?._id });

@@ -71,7 +71,7 @@ const api = (who) => {
 
 describe('migrations', () => {
   test('all migrations ran once and recorded DONE', async () => {
-    assert.deepEqual(migrationResult.map((m) => m.id), ['001-ensure-indexes', '002-rules-from-old-settings', '003-register-existing-staff-phones', '004-platform-validators', '005-scheduling', '006-fieldwork']);
+    assert.deepEqual(migrationResult.map((m) => m.id), ['001-ensure-indexes', '002-rules-from-old-settings', '003-register-existing-staff-phones', '004-platform-validators', '005-scheduling', '006-fieldwork', '007-leave-payroll']);
     const { migrationStatus, runMigrations } = await import('../src/migrations/runner.js');
     assert.ok((await migrationStatus()).every((m) => m.status === 'DONE'));
     assert.deepEqual(await runMigrations(), [], 'second run does nothing');
@@ -85,7 +85,11 @@ describe('migrations', () => {
     const leave = await R.getRules('leave');
     assert.equal(leave.annualDays, 15);
     assert.equal(leave.sickDays, 10);
-    assert.equal(leave.emergencyDays, 3, 'missing values take the default');
+    // Migration 007 turned the yearly days into leave types; a missing value took the standard one.
+    const types = Object.fromEntries((await M.LeaveType.find().lean()).map((t) => [t.code, t.yearlyDays]));
+    assert.equal(types.ANNUAL, 15);
+    assert.equal(types.SICK, 10);
+    assert.equal(types.EMERGENCY, 3, 'missing values take the default');
     assert.equal((await R.getRules('visits')).missedAfterHours, 3);
     assert.equal(await M.Setting.countDocuments({ key: { $in: ['attendancePolicy', 'missedVisitGraceHours'] } }), 0);
     assert.equal(await M.RuleVersion.countDocuments({ group: 'attendance', note: /old settings/ }), 1);
@@ -195,7 +199,7 @@ describe('admin permissions', () => {
 
   test('every /admin route is listed in the action policy (no route skips the check)', async () => {
     const { matchPolicy } = await import('../src/middleware/actionPolicy.js');
-    const routers = [(await import('../src/routes/admin.js')).adminRouter, (await import('../src/routes/adminPlatform.js')).default, (await import('../src/routes/adminScheduling.js')).default, (await import('../src/routes/adminFieldwork.js')).default];
+    const routers = [(await import('../src/routes/admin.js')).adminRouter, (await import('../src/routes/adminPlatform.js')).default, (await import('../src/routes/adminScheduling.js')).default, (await import('../src/routes/adminFieldwork.js')).default, (await import('../src/routes/payroll.js')).adminPayroll];
     const missing = [];
     let count = 0;
     for (const r of routers) {

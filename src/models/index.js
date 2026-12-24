@@ -12,3 +12,4 @@ export { RuleSet, RuleVersion, Device, DEVICE_STATUS } from './platform.js';
 export { Holiday, Shift, VisitNeed, NEED_REASONS } from './scheduling.js';
 export { IntegrityFlag, FLAG_TYPES, DutySession, LocationPing, SosEvent, AttendanceDay, DAY_STATUSES, AttendanceCorrection, CORRECTION_TYPES, SyncOp } from './fieldwork.js';
 export { KitItem, KitTemplate, StockLocation, StockMovement, MOVEMENT_TYPES, BagCount, KitRequest } from './kits.js';
+export { IncentivePlan, LeaveBalance, LeaveType, PayrollAdjustment, PayrollRun, Payslip, RUN_STATUS, SalaryStructure } from './payroll.js';

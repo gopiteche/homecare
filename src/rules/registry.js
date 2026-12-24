@@ -31,6 +31,8 @@ export const ADMIN_ACTIONS = [
   ['leave.approve', 'Approve or reject leave'],
   ['devices.approve', 'Approve or block staff phones'],
   ['billing.manage', 'Invoices and payments'],
+  ['payroll.view', 'See salaries, payroll runs and payslips'],
+  ['payroll.manage', 'Salary structures, incentive plans, adjustments, leave balances; work out payroll drafts'],
   ['kits.manage', 'Medical kit stock: receive, issue, adjust and approve bag counts'],
   ['consultations.manage', 'Manage doctor consultations'],
   ['reports.view', 'See reports'],
@@ -43,7 +45,10 @@ export const ADMIN_ACTIONS = [
 export const SUPER_ADMIN_ONLY = [
   ['admins.manage', 'Add or remove administrators'],
   ['rules.edit.restricted', 'Edit money, permission and security rules'],
+  ['payroll.approve', 'Approve, reopen and lock payroll'],
 ];
+/** Salary data is personal: Admins see it only if the Super Admin turns it on. */
+export const NOT_BY_DEFAULT = ['payroll.view', 'payroll.manage'];
 export const ALL_ACTIONS = [...ADMIN_ACTIONS, ...SUPER_ADMIN_ONLY].map(([a]) => a);
 
 export const RULE_GROUPS = {
@@ -62,14 +67,15 @@ export const RULE_GROUPS = {
   },
   leave: {
     label: 'Leave',
-    help: 'Yearly leave days for each type, used for leave balances.',
+    help: 'Weekly off, how leave days are counted and automatic approval. Leave types and their yearly days are under Leave → Leave types.',
     editBy: 'ADMIN',
     fields: {
-      annualDays: { ...int(0, 60), default: 12, label: 'Annual leave (days a year)' },
-      sickDays: { ...int(0, 60), default: 12, label: 'Sick leave (days a year)' },
-      emergencyDays: { ...int(0, 60), default: 3, label: 'Emergency leave (days a year)' },
-      otherDays: { ...int(0, 60), default: 0, label: 'Other leave (days a year)' },
       weeklyOff: { ...weekdays(), default: [0], label: 'Weekly off', help: 'Default weekly off days. Each nurse can be changed later.' },
+      countOffDays: { ...bool(), default: false, label: 'Count weekly offs and holidays inside a leave', help: 'Off: a Monday-to-Monday leave over a Sunday takes 7 days, not 8.' },
+      prorateNewJoiners: { ...bool(), default: true, label: 'Give a nurse who joins mid-year part of the year’s leave', help: 'By whole months left, counting the joining month.' },
+      autoApprove: { ...bool(), default: true, label: 'Approve leave automatically when every check passes', help: 'Checks: balance covers it, no document needed, no visits to cover, not too long, enough nurses still working. Otherwise it comes to the office with the reasons.' },
+      autoApproveMaxDays: { ...int(1, 30), default: 2, label: 'Approve automatically only up to (days)' },
+      autoApproveMinWorkingPercent: { ...int(0, 100), default: 80, label: 'Approve automatically only if this % of nurses are still working each day' },
     },
   },
   visits: {
@@ -155,6 +161,36 @@ export const RULE_GROUPS = {
       bagCountEveryDays: { ...int(7, 90), default: 30, label: 'Ask nurses to count their bag every (days)' },
     },
   },
+  payroll: {
+    label: 'Payroll',
+    help: 'How salary is worked out each month. Only the Super Admin can change these.',
+    editBy: 'SUPER_ADMIN',
+    fields: {
+      salaryDays: { ...choice([['FIXED_30', '30 days every month'], ['CALENDAR', 'Days in the month (28–31)'], ['WORKING', 'Working days in the month (weekly offs and holidays left out)']]), default: 'FIXED_30', label: 'Per-day salary = base ÷', help: 'Used for unpaid days and for a nurse who joins, leaves or gets a new salary during the month.' },
+      absentIsUnpaid: { ...bool(), default: true, label: 'An absent day (visits planned, none done, no leave) is unpaid' },
+      roundNet: { ...choice([['RUPEE', 'To the nearest rupee'], ['PAISA', 'No rounding (to the paisa)']]), default: 'RUPEE', label: 'Round net pay' },
+      draftDay: { ...int(1, 10), default: 1, label: 'Make the payroll draft on day (of the next month)' },
+      draftTime: { ...time(), default: '06:00', label: 'Make the payroll draft at (IST)' },
+      netChangeAlertPercent: { ...int(1, 100), default: 20, label: 'Flag a payslip whose net changed by more than (%) from last month' },
+      unpaidDaysAlert: { ...num(0.5, 31), default: 3, label: 'Flag a payslip with this many unpaid days or more' },
+    },
+  },
+  statutory: {
+    label: 'Statutory deductions',
+    help: 'PF, ESI, professional tax and TDS. Nothing is filled in: your accountant enters and checks the rates. Each nurse’s salary structure says which apply to her. Every payslip records the version used.',
+    editBy: 'SUPER_ADMIN',
+    fields: {
+      pfEnabled: { ...bool(), default: false, label: 'Deduct PF (employee share)' },
+      pfEmployeePercent: { ...num(0, 30, 0.01), default: 0, label: 'PF employee share (% of earned base)' },
+      pfWageCeilingRupees: { ...int(0, 1000000), default: 0, label: 'PF wage ceiling (₹ a month, 0 = none)' },
+      esiEnabled: { ...bool(), default: false, label: 'Deduct ESI (employee share)' },
+      esiEmployeePercent: { ...num(0, 10, 0.01), default: 0, label: 'ESI employee share (% of gross)' },
+      esiWageLimitRupees: { ...int(0, 1000000), default: 0, label: 'ESI applies when gross is at most (₹ a month, 0 = always)' },
+      ptEnabled: { ...bool(), default: false, label: 'Deduct professional tax' },
+      ptMonthlyRupees: { ...int(0, 10000), default: 0, label: 'Professional tax (₹ a month)', help: 'Your accountant can spread the half-yearly amount over the months.' },
+      tdsEnabled: { ...bool(), default: false, label: 'Deduct TDS', help: 'The monthly TDS amount is entered on each nurse’s salary structure.' },
+    },
+  },
   security: {
     label: 'Security',
     help: 'Phones and app lock.',
@@ -171,7 +207,7 @@ export const RULE_GROUPS = {
     editBy: 'SUPER_ADMIN',
     custom: 'permissions',
     fields: {
-      ADMIN: { type: 'actions', default: ADMIN_ACTIONS.map(([a]) => a), label: 'Admin can' },
+      ADMIN: { type: 'actions', default: ADMIN_ACTIONS.map(([a]) => a).filter((a) => !NOT_BY_DEFAULT.includes(a)), label: 'Admin can' },
     },
   },
 };

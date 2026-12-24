@@ -6,7 +6,8 @@ import { idParam, validate } from '../middleware/common.js';
 import { audit } from '../services/auditService.js';
 import { conflict, badRequest, notFound } from '../utils/errors.js';
 import { notify } from '../services/notificationService.js';
-import { istDay, istMonth, leaveBalance, leaveConflicts, leaveDate, monthReport } from '../services/workforceService.js';
+import { istDay, istMonth, monthReport } from '../services/workforceService.js';
+import { leaveBalance, leaveTypes, requestLeave } from '../services/leaveService.js';
 import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
 
 const router = Router();
@@ -72,6 +73,12 @@ router.get(
   },
 );
 
+/** Leave types the nurse can choose (chips in the app), in her language. */
+router.get('/leave-types', requireRole(ROLES.NURSE), async (_req, res) => {
+  const data = (await leaveTypes()).map((t) => ({ code: t.code, name: t.name, nameTa: t.nameTa, paid: t.paid, halfDayAllowed: t.halfDayAllowed, documentAfterDays: t.documentAfterDays }));
+  res.json({ data });
+});
+
 router.post(
   '/leaves',
   requireRole(ROLES.NURSE),
@@ -79,31 +86,14 @@ router.post(
     body: z.object({
       startDate: z.coerce.date(),
       endDate: z.coerce.date(),
-      type: z.enum(['ANNUAL', 'SICK', 'EMERGENCY', 'OTHER']),
+      type: z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9_]{1,19}$/),
+      halfDay: z.enum(['AM', 'PM']).optional(),
       reason: z.string().trim().min(5).max(1000),
     }),
   }),
   async (req, res) => {
-    const startDate = new Date(Date.UTC(req.body.startDate.getUTCFullYear(), req.body.startDate.getUTCMonth(), req.body.startDate.getUTCDate()));
-    const endDate = new Date(Date.UTC(req.body.endDate.getUTCFullYear(), req.body.endDate.getUTCMonth(), req.body.endDate.getUTCDate(), 23, 59, 59, 999));
-    if (endDate < startDate) throw badRequest('End date must be on or after start date');
-
-    const overlap = await LeaveRequest.exists({
-      nurseId: req.user._id,
-      status: { $in: ['PENDING', 'APPROVED'] },
-      startDate: { $lte: endDate },
-      endDate: { $gte: startDate },
-    });
-    if (overlap) throw conflict('You already have a pending or approved leave request for these dates', 'LEAVE_OVERLAP');
-
-    const leave = await LeaveRequest.create({ ...req.body, nurseId: req.user._id, startDate, endDate });
-    await audit(req, 'LEAVE_REQUEST', 'LeaveRequest', leave._id, undefined, { startDate, endDate, type: leave.type });
-    const clashes = await leaveConflicts(leave);
-    const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE }).select('_id').lean();
-    const who = [req.user.name?.first, req.user.name?.last].filter(Boolean).join(' ');
-    const body = `${who} · ${leave.type.toLowerCase()} · ${leaveDate(startDate)} to ${leaveDate(endDate)}${clashes.length ? ` · ${clashes.length} visit${clashes.length === 1 ? '' : 's'} to reassign` : ''}`;
-    for (const a of admins) notify(a._id, { type: 'LEAVE_REQUESTED', title: 'New leave request', body, data: { leaveId: String(leave._id) } }).catch(() => {});
-    res.status(201).json({ leave, conflicts: clashes.length });
+    const r = await requestLeave(req, req.body);
+    res.status(201).json(r);
   },
 );
 

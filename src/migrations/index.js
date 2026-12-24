@@ -8,5 +8,6 @@ import m003 from './003-register-existing-staff-phones.js';
 import m004 from './004-platform-validators.js';
 import m005 from './005-scheduling.js';
 import m006 from './006-fieldwork.js';
+import m007 from './007-leave-payroll.js';
 
-export const MIGRATIONS = [m001, m002, m003, m004, m005, m006];
+export const MIGRATIONS = [m001, m002, m003, m004, m005, m006, m007];

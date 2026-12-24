@@ -19,6 +19,7 @@
     "seed:attendance-demo": "node src/scripts/seedAttendanceDemo.js",
     "seed:scheduling-demo": "node src/scripts/seedSchedulingDemo.js",
     "seed:fieldwork-demo": "node src/scripts/seedFieldworkDemo.js",
+    "seed:payroll-demo": "node src/scripts/seedPayrollDemo.js",
     "create-admin": "node src/scripts/createAdmin.js",
     "migrate": "node src/migrations/run.js"
   },
@@ -33,6 +34,7 @@
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.11.2",
     "multer": "^2.4.0",
+    "pdfkit": "^0.21.0",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "socket.io": "^4.8.4",
