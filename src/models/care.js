@@ -133,6 +133,26 @@ const assessmentSchema = new Schema(
   { _id: false },
 );
 
+/**
+ * Check-in / check-out stamp. `at` is server time for live check-ins; for a check-in made
+ * offline it is the phone's time corrected by the clock difference measured at sync
+ * (`source: 'OFFLINE'`, `deviceAt` keeps the raw phone time).
+ */
+const stampSchema = new Schema(
+  {
+    at: Date,
+    geo: { lat: Number, lng: Number, accuracy: Number },
+    distanceMeters: Number,
+    outsideReason: String, // the nurse's reason when outside the check-in distance
+    selfieFileId: { type: Schema.Types.ObjectId, ref: 'FileObject' },
+    source: { type: String, enum: ['ONLINE', 'OFFLINE', 'AUTO', 'CORRECTION'] },
+    deviceAt: Date,
+    deviceId: String,
+    flags: [String], // integrity flag types raised at this stamp
+  },
+  { _id: false },
+);
+
 const visitSchema = new Schema(
   {
     patientId: { type: Schema.Types.ObjectId, ref: 'Patient', required: true, index: true },
@@ -149,8 +169,12 @@ const visitSchema = new Schema(
     scheduledEnd: { type: Date, required: true },
     status: { type: String, enum: Object.values(VISIT_STATUS), default: VISIT_STATUS.SCHEDULED, index: true },
     verification: { patientVerified: Boolean, method: String, verifiedAt: Date },
-    checkIn: { at: Date, geo: { lat: Number, lng: Number, accuracy: Number } },
-    checkOut: { at: Date, geo: { lat: Number, lng: Number, accuracy: Number } },
+    checkIn: stampSchema,
+    checkOut: stampSchema,
+    // Medical kit used in this visit (draft while the visit runs; stock moves at check-out)
+    kitUsage: [{ itemId: { type: Schema.Types.ObjectId, ref: 'KitItem' }, name: String, unit: String, qty: Number, expected: Number, _id: false }],
+    kitOveruse: { type: Boolean, default: false },
+    kitPostedAt: Date, // USE movements written
     assessment: assessmentSchema,
     adviceActions: [{ consultationId: { type: Schema.Types.ObjectId, ref: 'Consultation' }, action: String, at: Date }],
     summary: String, // patient-facing visit summary written at checkout

@@ -27,9 +27,11 @@ export const ADMIN_ACTIONS = [
   ['staff.manage', 'Add and edit nurses, doctors and their accounts'],
   ['schedule.manage', 'Create, move and cancel visits'],
   ['attendance.review', 'See attendance and leave reports'],
+  ['attendance.approve', 'Approve attendance corrections, review phone checks and SOS'],
   ['leave.approve', 'Approve or reject leave'],
   ['devices.approve', 'Approve or block staff phones'],
   ['billing.manage', 'Invoices and payments'],
+  ['kits.manage', 'Medical kit stock: receive, issue, adjust and approve bag counts'],
   ['consultations.manage', 'Manage doctor consultations'],
   ['reports.view', 'See reports'],
   ['reports.export', 'Download reports (Excel, CSV, PDF)'],
@@ -52,6 +54,10 @@ export const RULE_GROUPS = {
     fields: {
       lateGraceMinutes: { ...int(0, 120), default: 15, label: 'Late after (minutes)', help: 'A check-in later than this after the visit start counts as late.' },
       checkoutReminderMinutes: { ...int(5, 240), default: 30, label: 'Check-out reminder after (minutes)', help: 'Remind the nurse when a visit runs this long past its end time.' },
+      closeTime: { ...time(), default: '23:30', label: 'Close the day at (IST)', help: 'Each nurse’s day is worked out and saved at this time.' },
+      halfDayUnderHours: { ...num(0, 12), default: 0, label: 'Half day if the day is shorter than (hours)', help: 'First check-in to last check-out (or duty time, if longer). 0 = no half days: right for nurses who make short home visits; set it for shift nurses.' },
+      overtimeAfterHours: { ...num(4, 16), default: 9, label: 'Overtime after (hours in a day)' },
+      autoCheckout: { ...bool(), default: true, label: 'Close forgotten check-outs automatically', help: 'At the day close, a visit with a case sheet but no check-out is closed at its planned end time and marked “auto”. Visits without a case sheet go to the office for review.' },
     },
   },
   leave: {
@@ -72,6 +78,10 @@ export const RULE_GROUPS = {
     editBy: 'ADMIN',
     fields: {
       checkInRadiusMeters: { ...int(25, 1000), default: 100, label: 'Check-in distance (metres)', help: 'The nurse must be this close to the patient’s map pin to check in or out.' },
+      outsideRadiusMode: { ...choice([['BLOCK', 'Do not allow check-in'], ['REASON', 'Allow with a reason, and flag it for the office']]), default: 'BLOCK', label: 'If the nurse is farther than the check-in distance', help: 'Offline check-ins are always accepted and flagged, because the phone could not ask the server.' },
+      selfieAtCheckIn: { ...choice([['OFF', 'No selfie'], ['ASK', 'Ask for a selfie (the nurse may skip)'], ['REQUIRED', 'Selfie required']]), default: 'ASK', label: 'Selfie at check-in', help: 'A person in the office looks at the selfie. There is no face matching.' },
+      clockDriftMinutes: { ...int(1, 60), default: 5, label: 'Flag a phone clock that is wrong by more than (minutes)' },
+      offlineMaxHours: { ...int(1, 72), default: 24, label: 'Accept offline check-ins sent within (hours)', help: 'Later ones are still saved but flagged.' },
       ratingWindowDays: { ...int(1, 60), default: 14, label: 'Patients can rate a visit for (days)' },
       missedAfterHours: { ...num(0, 24), default: 2, label: 'Mark a visit missed after its end time + (hours)', help: 'A visit not started by then becomes Missed.' },
     },
@@ -121,6 +131,28 @@ export const RULE_GROUPS = {
         if (v[`${k}Min`] >= v[`${k}Max`]) return `${k}: the lowest value must be below the highest`;
       }
       return null;
+    },
+  },
+  tracking: {
+    label: 'Location sharing',
+    help: 'Nurse location while on duty, for the live map and SOS. Never outside duty.',
+    editBy: 'ADMIN',
+    fields: {
+      enabled: { ...bool(), default: true, label: 'Share nurse location while on duty' },
+      pingMinutes: { ...int(1, 30), default: 2, label: 'Send location every (minutes)' },
+      keepDays: { ...int(1, 365), default: 30, label: 'Delete location history after (days)' },
+      autoEndHours: { ...int(4, 24), default: 14, label: 'Switch duty off automatically after (hours)' },
+      staleMinutes: { ...int(5, 120), default: 15, label: 'Show a nurse as “no signal” after (minutes without location)' },
+    },
+  },
+  kits: {
+    label: 'Medical kits',
+    help: 'Stock warnings for the central store and nurse bags.',
+    editBy: 'ADMIN',
+    fields: {
+      expiryWarnDays: { ...int(1, 180), default: 30, label: 'Warn about stock expiring within (days)' },
+      overuseAbovePercent: { ...int(0, 500), default: 50, label: 'Flag a visit that used more than the kit list by (%)', help: '0 = flag any use above the kit list.' },
+      bagCountEveryDays: { ...int(7, 90), default: 30, label: 'Ask nurses to count their bag every (days)' },
     },
   },
   security: {

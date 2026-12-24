@@ -7,5 +7,6 @@ import m002 from './002-rules-from-old-settings.js';
 import m003 from './003-register-existing-staff-phones.js';
 import m004 from './004-platform-validators.js';
 import m005 from './005-scheduling.js';
+import m006 from './006-fieldwork.js';
 
-export const MIGRATIONS = [m001, m002, m003, m004, m005];
+export const MIGRATIONS = [m001, m002, m003, m004, m005, m006];

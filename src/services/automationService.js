@@ -6,7 +6,9 @@
  *  - "needs attention": a live list of what an administrator should act on
  * Notifications carry names of staff and patient codes only, never clinical details.
  */
-import { CaregiverLink, Device, LeaveRequest, Patient, Setting, User, Visit, VisitNeed } from '../models/index.js';
+import { AttendanceCorrection, AttendanceDay, CaregiverLink, Device, IntegrityFlag, LeaveRequest, Patient, Setting, SosEvent, User, Visit, VisitNeed } from '../models/index.js';
+import { FLAG_TEXT } from './integrityService.js';
+import { kitAlerts } from './kitService.js';
 import { ACCOUNT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { notify } from './notificationService.js';
 import { getRules } from '../rules/service.js';
@@ -211,10 +213,32 @@ export async function attentionItems(now = new Date()) {
     const daysLeft = Math.ceil((e.expiresAt - now) / DAY_MS);
     items.push({ kind: 'DOCUMENT_EXPIRING', severity: daysLeft <= 0 ? 'high' : daysLeft <= 7 ? 'medium' : 'low', title: `${e.label} ${daysLeft <= 0 ? 'expired' : 'expiring'} · ${fullName(e.user.name)}`, detail: daysLeft <= 0 ? `Expired on ${istDay(e.expiresAt)}` : `Expires ${istDay(e.expiresAt)} (${daysLeft} day${daysLeft === 1 ? '' : 's'})`, userId: e.user._id });
   }
+  // Phase 3: SOS, phone checks, attendance corrections and days to review, medical kits.
+  const [sos, flags, corrections, reviewDays, kits] = await Promise.all([
+    SosEvent.find({ status: { $in: ['OPEN', 'ACKNOWLEDGED'] } }).populate('nurseId', 'name').sort({ at: -1 }).limit(20).lean(),
+    IntegrityFlag.find({ status: 'OPEN' }).populate('userId', 'name').sort({ lastAt: -1 }).limit(40).lean(),
+    AttendanceCorrection.find({ status: 'PENDING' }).populate('nurseId', 'name').sort({ createdAt: 1 }).limit(40).lean(),
+    AttendanceDay.find({ needsReview: true }).populate('nurseId', 'name').sort({ date: -1 }).limit(40).lean(),
+    kitAlerts(now),
+  ]);
+  for (const x of sos) {
+    items.push({ kind: 'SOS', severity: x.status === 'OPEN' ? 'critical' : 'high', title: `SOS · ${fullName(x.nurseId?.name)}`, detail: `${x.status === 'OPEN' ? 'Not answered yet' : 'Acknowledged'} · ${istDay(x.at)} ${hhmm(x.at)}`, sosId: x._id, nurseId: x.nurseId?._id });
+  }
+  for (const f of flags) {
+    items.push({ kind: 'INTEGRITY_FLAG', severity: ['MOCK_GPS', 'ROOTED'].includes(f.type) ? 'high' : 'low', title: `${FLAG_TEXT[f.type]} · ${fullName(f.userId?.name)}`, detail: `${f.count > 1 ? `${f.count} times · ` : ''}last ${istDay(f.lastAt)} ${hhmm(f.lastAt)}${f.evidence?.distanceMeters ? ` · ${f.evidence.distanceMeters} m away` : ''}`, flagId: f._id, nurseId: f.userId?._id });
+  }
+  for (const c of corrections) items.push({ kind: 'CORRECTION_PENDING', severity: 'medium', title: `Attendance correction · ${fullName(c.nurseId?.name)}`, detail: `${c.date} · ${c.reason.slice(0, 80)}`, correctionId: c._id, nurseId: c.nurseId?._id });
+  for (const d of reviewDays) items.push({ kind: 'ATTENDANCE_REVIEW', severity: 'medium', title: `Check attendance · ${fullName(d.nurseId?.name)}`, detail: `${d.date} · ${d.reviewReasons.includes('VISIT_NOT_CHECKED_OUT') ? 'visit not checked out, no case sheet' : 'correction waiting'}`, nurseId: d.nurseId?._id, date: d.date });
+  for (const l of kits.low.slice(0, 20)) items.push({ kind: 'KIT_LOW', severity: l.central ? 'medium' : 'low', title: `Low stock · ${l.item}`, detail: `${l.where}: ${l.qty} (keep ${l.level})`, nurseId: l.nurseId });
+  for (const e of kits.expiring.slice(0, 20)) items.push({ kind: 'KIT_EXPIRING', severity: e.expired ? 'high' : 'low', title: `${e.expired ? 'Expired' : 'Expiring'} · ${e.item}`, detail: `${e.where} · ${e.qty}${e.batch ? ` · batch ${e.batch}` : ''} · ${istDay(e.expiresAt)}` });
+  for (const v of kits.overuse.slice(0, 10)) items.push({ kind: 'KIT_OVERUSE', severity: 'low', title: `More kit used than listed · ${v.patientId?.patientCode}`, detail: `${fullName(v.nurseId?.name)} · ${istDay(v.checkOut.at)}`, visitId: v._id, nurseId: v.nurseId?._id });
+  for (const c of kits.counts) items.push({ kind: 'BAG_COUNT', severity: 'low', title: `Bag count to approve · ${fullName(c.nurseId?.name)}`, detail: `${c.lines.filter((l) => l.counted !== l.expected).length} difference(s)`, countId: c._id, nurseId: c.nurseId?._id });
+  for (const r of kits.requests) items.push({ kind: 'KIT_REQUEST', severity: 'low', title: `Kit refill · ${fullName(r.nurseId?.name)}`, detail: r.lines.map((l) => `${l.itemId?.name} × ${l.qty}`).join(', ').slice(0, 100), requestId: r._id, nurseId: r.nurseId?._id });
+
   for (const d of newPhones) {
     items.push({ kind: 'DEVICE_PENDING', severity: 'low', title: `New phone · ${fullName(d.userId?.name)}`, detail: `${d.deviceName || 'Unknown phone'} · first used ${istDay(d.firstSeenAt)} ${hhmm(d.firstSeenAt)}`, deviceId: d._id, userId: d.userId?._id });
   }
 
-  const rank = { high: 0, medium: 1, low: 2 };
+  const rank = { critical: -1, high: 0, medium: 1, low: 2 };
   return items.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }

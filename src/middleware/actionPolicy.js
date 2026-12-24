@@ -62,6 +62,16 @@ export const POLICY = [
   [READ, /^\/admin\/documents\/expiring$/, ANY_ADMIN],
   [WRITE, /^\/admin\/patients\/[^/]+\/(location|vital-limits)$/, 'patients.manage'],
   [WRITE, /^\/admin\/devices\/[^/]+$/, 'devices.approve'],
+  // Phase 3: field work
+  [READ, /^\/admin\/live-map$/, 'attendance.review'],
+  [READ, /^\/admin\/nurses\/[^/]+\/trail$/, 'attendance.review'],
+  [READ, /^\/admin\/sos$/, ANY_ADMIN], // safety: every admin sees and can answer an SOS
+  [WRITE, /^\/admin\/sos\/[^/]+\/(acknowledge|resolve)$/, ANY_ADMIN],
+  [READ, /^\/admin\/integrity-flags$/, 'attendance.review'],
+  [WRITE, /^\/admin\/integrity-flags\/[^/]+$/, 'attendance.approve'],
+  [WRITE, /^\/admin\/attendance\/(corrections\/[^/]+|day\/review|close)$/, 'attendance.approve'],
+  [READ, /^\/admin\/kits(\/.*)?$/, ANY_ADMIN],
+  [WRITE, /^\/admin\/kits(\/.*)?$/, 'kits.manage'],
 ];
 
 /** Website admin modules have their own permission system (adminAccess.js). */

@@ -10,3 +10,5 @@ export { City, Locality, PricingPackage, PricingRule, Testimonial, MediaAsset, M
 export { JobOpening, JobApplication } from './Careers.js';
 export { RuleSet, RuleVersion, Device, DEVICE_STATUS } from './platform.js';
 export { Holiday, Shift, VisitNeed, NEED_REASONS } from './scheduling.js';
+export { IntegrityFlag, FLAG_TYPES, DutySession, LocationPing, SosEvent, AttendanceDay, DAY_STATUSES, AttendanceCorrection, CORRECTION_TYPES, SyncOp } from './fieldwork.js';
+export { KitItem, KitTemplate, StockLocation, StockMovement, MOVEMENT_TYPES, BagCount, KitRequest } from './kits.js';

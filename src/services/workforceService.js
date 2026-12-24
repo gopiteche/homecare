@@ -8,6 +8,8 @@
  * A nurse's day is:
  *  - PRESENT   checked in to at least one visit that day
  *  - LATE      present, but the first visit of the day was checked in after its start + grace
+ *  - HALF_DAY  present, but the day (first check-in → last check-out, or duty time if longer)
+ *              was shorter than Rules → Attendance → half day (off by default). Counts as 0.5.
  *  - LEAVE     approved leave covers the day (and no visit was worked)
  *  - ABSENT    visits were scheduled, the day is over, none was checked in and there is no leave
  *  - SCHEDULED today or later, with visits still to come
@@ -16,7 +18,7 @@
  *  - OFF       nothing scheduled and no leave
  * Visits belong to the day they are scheduled to start (a night shift counts on its start day).
  */
-import { Holiday, LeaveRequest, User, Visit } from '../models/index.js';
+import { AttendanceDay, DutySession, Holiday, LeaveRequest, User, Visit } from '../models/index.js';
 import { getRules } from '../rules/service.js';
 import { ACCOUNT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
 
@@ -61,6 +63,8 @@ export async function getPolicy() {
   const [att, leave] = await Promise.all([getRules('attendance'), getRules('leave')]);
   return {
     lateGraceMinutes: att.lateGraceMinutes,
+    halfDayUnderHours: att.halfDayUnderHours ?? 0,
+    overtimeAfterHours: att.overtimeAfterHours ?? 9,
     checkoutReminderMinutes: att.checkoutReminderMinutes,
     leaveEntitlements: { ANNUAL: leave.annualDays, SICK: leave.sickDays, EMERGENCY: leave.emergencyDays, OTHER: leave.otherDays },
     weeklyOff: leave.weeklyOff || [],
@@ -77,7 +81,7 @@ const pct = (n, d) => (d ? Math.round((n / d) * 100) : null);
  * One nurse's month from preloaded visits and approved leaves.
  * Returns { days: [...], totals }.
  */
-export function buildMonth({ days, visits, leaves, policy, holidays = new Map(), weeklyOff, now = new Date() }) {
+export function buildMonth({ days, visits, leaves, policy, holidays = new Map(), weeklyOff, closedDays = new Map(), dutyByDay = new Map(), now = new Date() }) {
   const offDays = new Set(weeklyOff?.length ? weeklyOff : policy.weeklyOff || []);
   const today = istDay(now);
   const leaveByDay = new Map();
@@ -90,7 +94,7 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
   }
 
   const t = {
-    daysWorked: 0, lateDays: 0, absentDays: 0, leaveDays: 0, offDays: 0, holidays: 0, leaveByType: {},
+    daysWorked: 0, halfDays: 0, overtimeMinutes: 0, lateDays: 0, absentDays: 0, leaveDays: 0, offDays: 0, holidays: 0, leaveByType: {},
     minutesWorked: 0, visitsScheduled: 0, visitsCompleted: 0, visitsMissed: 0, visitsCancelled: 0, visitsInProgress: 0, visitsUpcoming: 0,
     checkedIn: 0, onTime: 0, caseSheetsComplete: 0, ratings: 0, ratingSum: 0,
   };
@@ -104,9 +108,18 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     const late = firstWorked ? lateMinutes(firstWorked) : null;
     const minutes = worked.reduce((s, v) => s + workedMinutes(v), 0);
     const leaveType = leaveByDay.get(day);
+    const firstIn = firstWorked?.checkIn?.at;
+    const lastOut = worked.map((v) => v.checkOut?.at).filter(Boolean).sort((a, b) => new Date(a) - new Date(b)).pop();
+    const span = firstIn && lastOut ? Math.max(0, Math.round((new Date(lastOut) - new Date(firstIn)) / 60000)) : null;
+    const duty = Math.round(dutyByDay.get(day) || 0);
+    const dayLength = span === null ? (duty || null) : Math.max(span, duty);
+    const overtime = dayLength && policy.overtimeAfterHours ? Math.max(0, dayLength - policy.overtimeAfterHours * 60) : 0;
 
     let status;
-    if (worked.length) status = late !== null && late > policy.lateGraceMinutes ? 'LATE' : 'PRESENT';
+    if (worked.length) {
+      const half = policy.halfDayUnderHours > 0 && day < today && dayLength !== null && dayLength < policy.halfDayUnderHours * 60;
+      status = half ? 'HALF_DAY' : late !== null && late > policy.lateGraceMinutes ? 'LATE' : 'PRESENT';
+    }
     else if (leaveType) status = 'LEAVE';
     else if (live.length && day < today) status = 'ABSENT';
     else if (live.length) status = 'SCHEDULED';
@@ -115,6 +128,8 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     else status = 'OFF';
 
     if (status === 'PRESENT' || status === 'LATE') t.daysWorked += 1;
+    if (status === 'HALF_DAY') { t.daysWorked += 0.5; t.halfDays += 1; }
+    if (worked.length) t.overtimeMinutes += overtime;
     if (status === 'LATE') t.lateDays += 1;
     if (status === 'ABSENT') t.absentDays += 1;
     if (status === 'LEAVE') {
@@ -146,9 +161,15 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
       status,
       leaveType: status === 'LEAVE' ? leaveType : undefined,
       holiday: holidays.get(day),
-      firstIn: firstWorked?.checkIn?.at,
-      lastOut: worked.map((v) => v.checkOut?.at).filter(Boolean).sort().pop(),
+      firstIn,
+      lastOut,
       minutes,
+      dayMinutes: dayLength ?? undefined,
+      dutyMinutes: duty || undefined,
+      overtimeMinutes: worked.length && overtime ? overtime : undefined,
+      closed: closedDays.has(day) || undefined,
+      autoFixes: closedDays.get(day)?.autoFixes?.length ? closedDays.get(day).autoFixes : undefined,
+      needsReview: closedDays.get(day)?.needsReview || undefined,
       lateMinutes: status === 'LATE' ? late : undefined,
       visits: live.length,
       completed: live.filter((v) => v.status === V.COMPLETED).length,
@@ -161,6 +182,8 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
     days: out,
     totals: {
       daysWorked: t.daysWorked,
+      halfDays: t.halfDays,
+      overtimeHours: Math.round((t.overtimeMinutes / 60) * 10) / 10,
       lateDays: t.lateDays,
       absentDays: t.absentDays,
       leaveDays: t.leaveDays,
@@ -187,18 +210,45 @@ export function buildMonth({ days, visits, leaves, policy, holidays = new Map(),
 
 const VISIT_FIELDS = 'nurseId patientId scheduledStart scheduledEnd status checkIn.at checkOut.at assessment.vitals feedback.rating';
 
+/** Minutes of one duty session on each IST day it touches: [[day, minutes]]. */
+export function dutySplit(d, now = new Date()) {
+  const out = [];
+  let t = new Date(d.startedAt).getTime();
+  const end = new Date(d.endedAt || now).getTime();
+  while (t < end) {
+    const day = istDay(new Date(t));
+    const next = Math.min(end, istDayStart(new Date(Date.parse(`${day}T00:00:00Z`) + 86400_000).toISOString().slice(0, 10)).getTime());
+    out.push([day, (next - t) / 60000]);
+    t = next;
+  }
+  return out;
+}
+
 /** Month report for several nurses (all active nurses when nurseIds is omitted). */
 export async function monthReport(month, { nurseIds } = {}) {
   const { from, to, days } = monthBounds(month);
   const nurses = await User.find({ role: ROLES.NURSE, ...(nurseIds ? { _id: { $in: nurseIds } } : { status: ACCOUNT_STATUS.ACTIVE }) })
     .select('name employeeId status work.weeklyOff').sort({ 'name.first': 1 }).lean();
   const ids = nurses.map((n) => n._id);
-  const [visits, leaves, policy, holidayRows] = await Promise.all([
+  const [visits, leaves, policy, holidayRows, closedRows, duties] = await Promise.all([
     Visit.find({ nurseId: { $in: ids }, scheduledStart: { $gte: from, $lt: to } }).select(VISIT_FIELDS).lean(),
     LeaveRequest.find({ nurseId: { $in: ids }, status: 'APPROVED', startDate: { $lt: to }, endDate: { $gte: from } }).select('nurseId type startDate endDate').lean(),
     getPolicy(),
     Holiday.find({ date: { $gte: days[0], $lte: days[days.length - 1] } }).select('date name').lean(),
+    AttendanceDay.find({ nurseId: { $in: ids }, date: { $gte: days[0], $lte: days[days.length - 1] } }).select('nurseId date autoFixes needsReview').lean(),
+    DutySession.find({ nurseId: { $in: ids }, startedAt: { $lt: to }, $or: [{ endedAt: null }, { endedAt: { $gt: from } }] }).select('nurseId startedAt endedAt').lean(),
   ]);
+  const cBy = new Map();
+  for (const c of closedRows) {
+    if (!cBy.has(String(c.nurseId))) cBy.set(String(c.nurseId), new Map());
+    cBy.get(String(c.nurseId)).set(c.date, c);
+  }
+  const dBy = new Map();
+  for (const d of duties) {
+    const m = dBy.get(String(d.nurseId)) || new Map();
+    for (const [day, mins] of dutySplit(d)) m.set(day, (m.get(day) || 0) + mins);
+    dBy.set(String(d.nurseId), m);
+  }
   const holidays = new Map(holidayRows.map((h) => [h.date, h.name]));
   const group = (rows) => rows.reduce((m, r) => m.set(String(r.nurseId), [...(m.get(String(r.nurseId)) || []), r]), new Map());
   const vBy = group(visits);
@@ -208,7 +258,7 @@ export async function monthReport(month, { nurseIds } = {}) {
     days,
     policy,
     holidays: holidayRows,
-    nurses: nurses.map((n) => ({ nurse: n, ...buildMonth({ days, visits: vBy.get(String(n._id)) || [], leaves: lBy.get(String(n._id)) || [], policy, holidays, weeklyOff: n.work?.weeklyOff }) })),
+    nurses: nurses.map((n) => ({ nurse: n, ...buildMonth({ days, visits: vBy.get(String(n._id)) || [], leaves: lBy.get(String(n._id)) || [], policy, holidays, weeklyOff: n.work?.weeklyOff, closedDays: cBy.get(String(n._id)), dutyByDay: dBy.get(String(n._id)) }) })),
   };
 }
 
@@ -252,7 +302,7 @@ export async function leaveConflicts(leave) {
 export async function todaySnapshot(now = new Date()) {
   const day = istDay(now);
   const report = await monthReport(day.slice(0, 7));
-  const counts = { PRESENT: 0, LATE: 0, LEAVE: 0, ABSENT: 0, SCHEDULED: 0, HOLIDAY: 0, WEEKLY_OFF: 0, OFF: 0 };
+  const counts = { PRESENT: 0, HALF_DAY: 0, LATE: 0, LEAVE: 0, ABSENT: 0, SCHEDULED: 0, HOLIDAY: 0, WEEKLY_OFF: 0, OFF: 0 };
   const rows = report.nurses.map((n) => {
     const d = n.days.find((x) => x.date === day);
     counts[d.status] += 1;

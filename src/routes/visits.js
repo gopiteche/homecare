@@ -9,6 +9,8 @@ import { getRules } from '../rules/service.js';
 import { notifyPatientSide } from '../services/automationService.js';
 import { notify } from '../services/notificationService.js';
 import { assertFree, checkNurse } from '../services/scheduleService.js';
+import { completeVisit, loadNurseVisit, saveAssessment, saveKit, startVisit } from '../services/visitFlow.js';
+import { visitKitSuggestion } from '../services/kitService.js';
 import { ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { randomToken } from '../utils/crypto.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
@@ -45,40 +47,30 @@ export function shapeVisit(visit, ctx, visitRules) {
 const canRate = (v, windowDays) => Number.isFinite(windowDays) && v.status === V.COMPLETED && !v.feedback?.rating && !!v.checkOut?.at
   && Date.now() - new Date(v.checkOut.at) < windowDays * 86400_000;
 
-/** Load a visit the current user may act on as the assigned nurse. */
-async function nurseVisit(req) {
-  const visit = await Visit.findById(req.params.id);
-  if (!visit) throw notFound('Visit not found');
-  if (req.user.role !== ROLES.NURSE || !visit.nurseId.equals(req.user._id)) throw forbidden('This visit is not assigned to you');
-  // Assignment may have ended since scheduling: re-check on every write.
-  if (!(await Assignment.exists({ nurseId: req.user._id, patientId: visit.patientId, active: true }))) {
-    throw forbidden('You are no longer assigned to this patient');
-  }
-  return visit;
-}
+const nurseVisit = (req) => loadNurseVisit(req.user, req.params.id);
 
-const geo = z.object({
+export const geo = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
-  accuracy: z.number().min(0).max(100),
+  accuracy: z.number().min(0).max(5000), // larger than the check-in distance → flagged LOW_ACCURACY
+  mocked: z.boolean().optional(),
 });
-async function verifyPatientLocation(patient, location) {
-  const { checkInRadiusMeters } = await getRules('visits');
-  const target = patient.address?.geo;
-  if (!target || !Number.isFinite(target.lat) || !Number.isFinite(target.lng)) {
-    throw new AppError(409, 'PATIENT_LOCATION_MISSING', 'Patient address coordinates are missing. Ask an administrator to add them before check-in or check-out.');
-  }
-  const radians = (degrees) => (degrees * Math.PI) / 180;
-  const dLat = radians(location.lat - target.lat);
-  const dLng = radians(location.lng - target.lng);
-  const a = Math.sin(dLat / 2) ** 2
-    + Math.cos(radians(target.lat)) * Math.cos(radians(location.lat)) * Math.sin(dLng / 2) ** 2;
-  const distanceMeters = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  if (distanceMeters > checkInRadiusMeters) {
-    throw new AppError(403, 'OUTSIDE_PATIENT_LOCATION', `You must be within ${checkInRadiusMeters} metres of the patient to check in or out.`);
-  }
-  return Math.round(distanceMeters);
-}
+/** What the app reports about the phone (all optional). Only used to raise flags, never to refuse. */
+export const deviceReport = z.object({
+  deviceId: z.string().max(128).optional(),
+  mocked: z.boolean().optional(),
+  rooted: z.boolean().optional(),
+  emulator: z.boolean().optional(),
+  deviceTime: z.coerce.date().optional(),
+}).optional();
+export const startBody = z.object({
+  patientVerified: z.literal(true),
+  verificationMethod: z.enum(['PHOTO_ID', 'NAME_DOB', 'FAMILY_CONFIRMED', 'KNOWN_PATIENT']),
+  geo,
+  outsideReason: z.string().trim().max(300).optional(),
+  selfieFileId: objectId.optional(),
+  device: deviceReport,
+});
 
 /* ------------------------------------------------------------------ scheduling (admin) */
 
@@ -225,35 +217,23 @@ router.post('/:id/cancel', validate({ params: idParam, body: z.object({ reason: 
 
 /* ------------------------------------------------------------------ nurse workflow */
 
-router.post(
-  '/:id/start',
-  requireRole(ROLES.NURSE),
-  validate({ params: idParam, body: z.object({ patientVerified: z.literal(true), verificationMethod: z.enum(['PHOTO_ID', 'NAME_DOB', 'FAMILY_CONFIRMED', 'KNOWN_PATIENT']), geo }) }),
-  async (req, res) => {
-    const visit = await nurseVisit(req);
-    if (visit.status !== V.SCHEDULED) throw conflict(`Visit is already ${visit.status.toLowerCase()}`);
-    const other = await Visit.exists({ nurseId: req.user._id, status: V.STARTED, _id: { $ne: visit._id } });
-    if (other) throw conflict('Complete your current visit before starting another', 'VISIT_IN_PROGRESS');
-    const patient = await Patient.findById(visit.patientId).select('address.geo');
-    if (!patient) throw notFound('Patient not found');
-    const distanceMeters = await verifyPatientLocation(patient, req.body.geo);
-    const now = new Date(); // server time is authoritative
-    const updated = await Visit.findOneAndUpdate(
-      { _id: visit._id, status: V.SCHEDULED },
-      {
-        status: V.STARTED,
-        checkIn: { at: now, geo: req.body.geo },
-        verification: { patientVerified: true, method: req.body.verificationMethod, verifiedAt: now },
-        assessment: { isDraft: true, updatedAt: now, updatedBy: req.user._id },
-      },
-      { returnDocument: 'after' },
-    );
-    if (!updated) throw conflict('Visit state changed, refresh and try again');
-    await audit(req, 'VISIT_START', 'Visit', visit._id, undefined, { method: req.body.verificationMethod, distanceMeters, locationAccuracy: req.body.geo.accuracy });
-    notifyPatientSide(updated, 'arrived').catch(() => {});
-    res.json({ visit: updated });
-  },
-);
+router.post('/:id/start', requireRole(ROLES.NURSE), validate({ params: idParam, body: startBody }), async (req, res) => {
+  const visit = await nurseVisit(req);
+  res.json({ visit: await startVisit(req, visit, req.body) });
+});
+
+/** Suggested kit for this visit (template for the service, what is in the bag, what was saved). */
+router.get('/:id/kit', requireRole(ROLES.NURSE), validate({ params: idParam }), async (req, res) => {
+  const visit = await nurseVisit(req);
+  res.json(await visitKitSuggestion(visit));
+});
+
+export const kitBody = z.object({ items: z.array(z.object({ itemId: objectId, qty: z.number().min(0).max(1000) })).max(60) });
+router.put('/:id/kit', requireRole(ROLES.NURSE), validate({ params: idParam, body: kitBody }), async (req, res) => {
+  const visit = await nurseVisit(req);
+  const saved = await saveKit(req, visit, req.body.items);
+  res.json({ kitUsage: saved.kitUsage, kitOveruse: saved.kitOveruse });
+});
 
 const vitalsShape = z
   .object({
@@ -275,7 +255,7 @@ const vitals = bpRules(vitalsShape);
 const vitalsReading = bpRules(vitalsShape.extend({ recordedAt: z.coerce.date() }));
 const ml = z.number().min(0).max(20000).optional();
 
-const assessmentBody = z.object({
+export const assessmentBody = z.object({
   isDraft: z.boolean().default(true),
   vitals: vitals.optional(),
   symptoms: z.array(z.string().max(100)).max(30).optional(),
@@ -307,44 +287,20 @@ const assessmentBody = z.object({
 /** Save draft or final assessment. Allowed only while the visit is in progress. */
 router.put('/:id/assessment', requireRole(ROLES.NURSE), validate({ params: idParam, body: assessmentBody }), async (req, res) => {
   const visit = await nurseVisit(req);
-  if (visit.status !== V.STARTED) throw conflict('Assessment can only be edited during an active visit');
-  const now = new Date();
-  const prev = visit.assessment?.toObject?.() || {};
-  visit.assessment = {
-    ...prev,
-    ...req.body,
-    vitals: req.body.vitals ? { ...req.body.vitals, recordedAt: now } : prev.vitals,
-    updatedAt: now,
-    updatedBy: req.user._id,
-  };
-  await visit.save();
-  await audit(req, req.body.isDraft ? 'ASSESSMENT_DRAFT_SAVE' : 'ASSESSMENT_SAVE', 'Visit', visit._id, { fields: Object.keys(req.body) });
-  res.json({ visit });
+  res.json({ visit: await saveAssessment(req, visit, req.body) });
 });
 
-router.post(
-  '/:id/complete',
-  requireRole(ROLES.NURSE),
-  validate({ params: idParam, body: z.object({ summary: z.string().min(10).max(3000), shareSummaryWithPatient: z.boolean().default(true), geo }) }),
-  async (req, res) => {
-    const visit = await nurseVisit(req);
-    if (visit.status !== V.STARTED) throw conflict('Only an in-progress visit can be completed');
-    if (!visit.assessment?.vitals && !visit.assessment?.observations) throw badRequest('Record vitals or observations before checking out');
-    const patient = await Patient.findById(visit.patientId).select('address.geo');
-    if (!patient) throw notFound('Patient not found');
-    const distanceMeters = await verifyPatientLocation(patient, req.body.geo);
-    const now = new Date();
-    visit.status = V.COMPLETED;
-    visit.checkOut = { at: now, geo: req.body.geo };
-    visit.summary = req.body.summary;
-    visit.summaryApproved = req.body.shareSummaryWithPatient;
-    visit.assessment.isDraft = false;
-    await visit.save();
-    await audit(req, 'VISIT_COMPLETE', 'Visit', visit._id, undefined, { minutes: Math.round((now - visit.checkIn.at) / 60000), distanceMeters, locationAccuracy: req.body.geo.accuracy });
-    notifyPatientSide(visit, 'completed').catch(() => {});
-    res.json({ visit });
-  },
-);
+export const completeBody = z.object({
+  summary: z.string().trim().min(10).max(3000),
+  shareSummaryWithPatient: z.boolean().default(true),
+  geo,
+  outsideReason: z.string().trim().max(300).optional(),
+  device: deviceReport,
+});
+router.post('/:id/complete', requireRole(ROLES.NURSE), validate({ params: idParam, body: completeBody }), async (req, res) => {
+  const visit = await nurseVisit(req);
+  res.json({ visit: await completeVisit(req, visit, req.body) });
+});
 
 /** Patient or family rate a completed visit (once). Admins see ratings; nurses see averages. */
 router.post(

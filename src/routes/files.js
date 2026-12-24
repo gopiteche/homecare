@@ -12,6 +12,7 @@ import { isClinical, isPatientSide, requirePatientSidePermission, resolvePatient
 import { audit } from '../services/auditService.js';
 import { ROLES } from '../utils/constants.js';
 import { emitToUser } from '../services/realtime.js';
+import { attachSelfie, loadNurseVisit } from '../services/visitFlow.js';
 import { badRequest, forbidden, notFound } from '../utils/errors.js';
 
 /**
@@ -197,6 +198,27 @@ router.post(
     res.status(201).json({ documents: user.professional.documents });
   },
 );
+
+/**
+ * Check-in selfie. Staff personal data: stored encrypted, visible to admins and the nurse only
+ * (ADMIN_ONLY), looked at by a person (no face matching). Uploaded before check-in (the app
+ * then sends selfieFileId), or after an offline check-in (attached to it here).
+ */
+router.post('/visits/:id/selfie', upload.single('file'), validate({ params: idParam }), async (req, res) => {
+  if (!req.file) throw badRequest('file is required');
+  const visit = await loadNurseVisit(req.user, req.params.id);
+  if (!['SCHEDULED', 'STARTED', 'COMPLETED'].includes(visit.status)) throw badRequest('This visit cannot take a selfie');
+  const mime = sniff(req.file.buffer);
+  if (mime !== 'image/jpeg' && mime !== 'image/png') throw badRequest('Selfie must be a JPEG or PNG photo');
+  const storageKey = await storeFile(req.file.buffer, mime);
+  const doc = await FileObject.create({
+    ownerType: 'USER', userId: req.user._id, visitId: visit._id, category: 'SELFIE', title: 'Check-in selfie', storageKey,
+    mimeType: mime, sizeBytes: req.file.size, sha256: crypto.createHash('sha256').update(req.file.buffer).digest('hex'), visibility: 'ADMIN_ONLY', uploadedBy: req.user._id,
+  });
+  if (visit.checkIn?.at) await attachSelfie(visit._id, doc._id);
+  await audit(req, 'SELFIE_UPLOAD', 'FileObject', doc._id, undefined, { visitId: String(visit._id) });
+  res.status(201).json({ file: { _id: doc._id, attached: !!visit.checkIn?.at } });
+});
 
 async function authorizeFileAccess(user, fileId) {
   const doc = await FileObject.findOne({ _id: fileId, deletedAt: null }).select('+storageKey');

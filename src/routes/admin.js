@@ -329,7 +329,7 @@ adminRouter.get(
       nurses: report.nurses.map((n) => ({
         nurse: n.nurse,
         totals: n.totals,
-        days: n.days.map((d) => ({ date: d.date, status: d.status, minutes: d.minutes, lateMinutes: d.lateMinutes, leaveType: d.leaveType, visits: d.visits, missed: d.missed, firstIn: d.firstIn, lastOut: d.lastOut })),
+        days: n.days.map((d) => ({ date: d.date, status: d.status, minutes: d.minutes, dayMinutes: d.dayMinutes, overtimeMinutes: d.overtimeMinutes, lateMinutes: d.lateMinutes, leaveType: d.leaveType, visits: d.visits, missed: d.missed, firstIn: d.firstIn, lastOut: d.lastOut, closed: d.closed, needsReview: d.needsReview, autoFixes: d.autoFixes?.length })),
       })),
     });
   },

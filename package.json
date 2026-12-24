@@ -18,6 +18,7 @@
     "seed:service-faqs": "node src/scripts/seedServiceFaqs.js",
     "seed:attendance-demo": "node src/scripts/seedAttendanceDemo.js",
     "seed:scheduling-demo": "node src/scripts/seedSchedulingDemo.js",
+    "seed:fieldwork-demo": "node src/scripts/seedFieldworkDemo.js",
     "create-admin": "node src/scripts/createAdmin.js",
     "migrate": "node src/migrations/run.js"
   },

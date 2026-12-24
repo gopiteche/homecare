@@ -77,7 +77,7 @@ const fileObjectSchema = new Schema(
     userId: { type: Schema.Types.ObjectId, ref: 'User' },
     visitId: { type: Schema.Types.ObjectId, ref: 'Visit' },
     consultationId: { type: Schema.Types.ObjectId, ref: 'Consultation' },
-    category: { type: String, enum: ['CLINICAL_PHOTO', 'LAB_REPORT', 'PRESCRIPTION', 'DISCHARGE_SUMMARY', 'ID_PROOF', 'CREDENTIAL', 'CONSULT_RECORDING', 'OTHER'], default: 'OTHER' },
+    category: { type: String, enum: ['CLINICAL_PHOTO', 'LAB_REPORT', 'PRESCRIPTION', 'DISCHARGE_SUMMARY', 'ID_PROOF', 'CREDENTIAL', 'CONSULT_RECORDING', 'SELFIE', 'OTHER'], default: 'OTHER' },
     title: String,
     storageKey: { type: String, required: true, select: false },
     mimeType: String,

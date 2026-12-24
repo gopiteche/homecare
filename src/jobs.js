@@ -4,6 +4,8 @@ import { backfillWhen, markNoShows, sendReminders } from './services/bookingServ
 import { markMissedVisits } from './routes/visits.js';
 import { runDailyDigest, runExpiryReminders, runVisitAlerts } from './services/automationService.js';
 import { generatePlans } from './services/scheduleService.js';
+import { runNightlyClose } from './services/attendanceClose.js';
+import { autoEndDuties } from './services/dutyService.js';
 import { Consultation } from './models/index.js';
 import { CONSULT_STATUS } from './utils/constants.js';
 
@@ -47,6 +49,16 @@ export function startJobs() {
   every(6 * 60 * 60_000, 'document-expiry', async () => {
     const r = await runExpiryReminders();
     if (r.sent) logger.info(r, 'Document expiry reminders sent');
+  });
+  // Nightly attendance close (Rules → Attendance → close time). Checks often, closes once a day.
+  every(5 * 60_000, 'attendance-close', async () => {
+    const r = await runNightlyClose();
+    if (r) logger.info(r, 'Attendance days closed');
+  });
+  // Duty left on too long is switched off (location sharing stops).
+  every(15 * 60_000, 'duty-auto-end', async () => {
+    const r = await autoEndDuties();
+    if (r.ended) logger.info(r, 'Duty switched off automatically');
   });
   // Accepted calls that never connected (both apps died) are closed after 10 minutes.
   every(60_000, 'stale-accepted', async () => {

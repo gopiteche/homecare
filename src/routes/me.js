@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { applyAvailability, availabilityBody } from '../services/availabilityService.js';
-import { Device, User } from '../models/index.js';
+import { Device, Setting, User } from '../models/index.js';
 import { getRules } from '../rules/service.js';
 import { requireRole } from '../middleware/auth.js';
 import { validate } from '../middleware/common.js';
@@ -21,12 +21,15 @@ router.get('/', async (req, res) => {
  * The phone sends its deviceId as a query parameter.
  */
 router.get('/app-config', validate({ query: z.object({ deviceId: z.string().max(128).optional() }) }), async (req, res) => {
-  const [security, visits] = await Promise.all([getRules('security'), getRules('visits')]);
+  const [security, visits, phone] = await Promise.all([getRules('security'), getRules('visits'), Setting.findOne({ key: 'supportPhone' }).lean()]);
   const device = req.query.deviceId ? await Device.findOne({ userId: req.user._id, deviceId: req.query.deviceId }).select('status').lean() : null;
   res.json({
     appLockMinutes: security.appLockMinutes,
     pinRequired: security.pinRequired,
     checkInRadiusMeters: visits.checkInRadiusMeters,
+    selfieAtCheckIn: visits.selfieAtCheckIn,
+    outsideRadiusMode: visits.outsideRadiusMode,
+    officePhone: typeof phone?.value === 'string' && phone.value.trim() ? phone.value.trim() : null, // Settings → support phone (for SOS)
     device: device ? { status: device.status } : null,
     language: req.user.preferredLanguage || 'en',
   });
