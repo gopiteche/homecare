@@ -183,7 +183,7 @@ const visitSchema = new Schema(
     billed: { type: Boolean, default: false },
     payrollRunId: { type: Schema.Types.ObjectId, ref: 'PayrollRun' }, // counted for incentive in this locked run
     // Automatic reminders already sent for this visit (so each goes out once)
-    alerts: { lateAt: Date, checkoutReminderAt: Date },
+    alerts: { lateAt: Date, checkoutReminderAt: Date, nurseReminderAt: Date, familyReminderAt: Date },
     // Patient or family rating after the visit (visible to admins; the nurse sees only averages)
     feedback: {
       rating: { type: Number, min: 1, max: 5 },

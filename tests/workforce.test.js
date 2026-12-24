@@ -205,7 +205,9 @@ describe('leave requests that clash with visits', () => {
     assert.equal(r.body.conflicts.length, 1);
     assert.equal((await notes(seedData.nurse1._id, 'LEAVE_APPROVED')).length, 1);
     const after = await api('admin').get('/admin/attention');
-    assert.ok(after.body.items.some((i) => i.kind === 'LEAVE_CLASH' && i.conflicts === 1));
+    // Phase 5: the clashing visit gets a replacement card ("Use suggestions") instead of a warning.
+    assert.ok(after.body.items.some((i) => i.kind === 'REPLACEMENTS' && i.needIds.length === 1));
+    assert.ok(!after.body.items.some((i) => i.kind === 'LEAVE_CLASH' && String(i.leaveId) === String(leaveId)));
   });
 });
 

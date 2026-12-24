@@ -20,8 +20,11 @@
     "seed:scheduling-demo": "node src/scripts/seedSchedulingDemo.js",
     "seed:fieldwork-demo": "node src/scripts/seedFieldworkDemo.js",
     "seed:payroll-demo": "node src/scripts/seedPayrollDemo.js",
+    "seed:assist-demo": "node src/scripts/seedAssistDemo.js",
     "create-admin": "node src/scripts/createAdmin.js",
-    "migrate": "node src/migrations/run.js"
+    "ocr:languages": "node src/scripts/fetchOcrLanguages.js",
+    "migrate": "node src/migrations/run.js",
+    "backup": "node src/scripts/backup.js"
   },
   "dependencies": {
     "argon2": "^0.45.1",
@@ -39,6 +42,7 @@
     "pino-http": "^11.0.0",
     "socket.io": "^4.8.4",
     "swagger-ui-express": "^5.0.1",
+    "tesseract.js": "^7.0.0",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
@@ -49,5 +53,8 @@
     "nodemon": "^3.1.14",
     "socket.io-client": "^4.8.4",
     "supertest": "^7.3.1"
+  },
+  "overrides": {
+    "unzipper": "^0.12.5"
   }
 }

@@ -30,7 +30,7 @@ const shiftSchema = new Schema(
 shiftSchema.index({ name: 1 }, { unique: true });
 export const Shift = mongoose.model('Shift', shiftSchema);
 
-export const NEED_REASONS = ['NO_NURSE_ASSIGNED', 'NURSE_ON_LEAVE', 'NURSE_WEEKLY_OFF', 'OUTSIDE_SHIFT', 'NURSE_BUSY', 'NURSE_FULL', 'NURSE_INACTIVE'];
+export const NEED_REASONS = ['NO_NURSE_ASSIGNED', 'NURSE_ON_LEAVE', 'NURSE_WEEKLY_OFF', 'OUTSIDE_SHIFT', 'NURSE_BUSY', 'NURSE_FULL', 'NURSE_INACTIVE', 'NURSE_ABSENT'];
 
 /** A care-plan visit the planner could not give to a nurse. The office fills it (Schedule page). */
 const visitNeedSchema = new Schema(
@@ -50,9 +50,17 @@ const visitNeedSchema = new Schema(
     decidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     decidedAt: Date,
     note: String,
+    // Replacement: an existing visit whose nurse is on leave or away; filling it moves that visit.
+    replacesVisitId: { type: Schema.Types.ObjectId, ref: 'Visit' },
+    awayNurseId: { type: Schema.Types.ObjectId, ref: 'User' },
+    leaveId: { type: Schema.Types.ObjectId, ref: 'LeaveRequest' },
+    autoFilled: { type: Boolean, default: false },
+    autoTried: Boolean, // automatic mode looked and found nobody in the care team
+
   },
   { timestamps: true },
 );
 visitNeedSchema.index({ slotKey: 1 }, { unique: true, partialFilterExpression: { slotKey: { $type: 'string' } } });
 visitNeedSchema.index({ status: 1, scheduledStart: 1 });
+visitNeedSchema.index({ replacesVisitId: 1 }, { unique: true, partialFilterExpression: { replacesVisitId: { $type: 'objectId' }, status: 'OPEN' } });
 export const VisitNeed = mongoose.model('VisitNeed', visitNeedSchema);

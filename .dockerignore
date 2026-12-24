@@ -10,3 +10,6 @@ tests
 .DS_Store
 Dockerfile
 .dockerignore
+backups
+data/tessdata
+.test-*

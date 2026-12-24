@@ -30,6 +30,9 @@ import adminPlatformRoutes from './routes/adminPlatform.js';
 import adminSchedulingRoutes from './routes/adminScheduling.js';
 import adminFieldworkRoutes from './routes/adminFieldwork.js';
 import { adminPayroll, nursePay, publicPay } from './routes/payroll.js';
+import { adminAssist, doctorAssist, nurseAssist } from './routes/assist.js';
+import { adminReports } from './routes/reports.js';
+import { adminPrivacy } from './routes/privacy.js';
 import fieldworkRoutes from './routes/fieldwork.js';
 import { actionGuard } from './middleware/actionPolicy.js';
 
@@ -39,7 +42,13 @@ export function createApp() {
   app.disable('x-powered-by');
 
   app.use(requestId);
-  app.use(pinoHttp({ logger, genReqId: (req) => req.id, autoLogging: { ignore: (req) => req.url === '/health' } }));
+  // Request logs keep the path only: query strings can carry search words (names, phone numbers).
+  app.use(pinoHttp({
+    logger,
+    genReqId: (req) => req.id,
+    autoLogging: { ignore: (req) => req.url === '/health' },
+    serializers: { req: (req) => ({ id: req.id, method: req.method, url: String(req.url).split('?')[0], remoteAddress: req.remoteAddress }) },
+  }));
   app.use(helmet());
   app.use(cors({ origin: corsOrigins, credentials: true }));
   // Payment webhooks are verified against the exact bytes received, so keep them.
@@ -75,6 +84,8 @@ export function createApp() {
   v1.use('/', nurseOperationsRoutes);
   v1.use('/', fieldworkRoutes); // duty, SOS, corrections, kit bag, offline sync (nurse)
   v1.use('/', nursePay); // own payslips and salary estimate (nurse)
+  v1.use('/', nurseAssist); // voice: vitals, case sheet draft, commands (nurse; nothing saved)
+  v1.use('/', doctorAssist); // health alerts for the doctor's own patients
   v1.use('/admin/website-requests', websiteRequestRoutes);
   v1.use('/admin/website-content', websiteContentRoutes);
   v1.use('/admin/website/careers', adminCareers);
@@ -83,6 +94,9 @@ export function createApp() {
   v1.use('/admin', adminSchedulingRoutes); // holidays, shifts, schedule, nurse work, patient pin and limits
   v1.use('/admin', adminFieldworkRoutes); // live map, SOS, phone checks, corrections, kits
   v1.use('/admin', adminPayroll); // leave types and balances, salary, payroll
+  v1.use('/admin', adminAssist); // voice commands, OCR patient entry, replacements, health alerts
+  v1.use('/admin', adminReports); // report catalogue, exports, scheduled reports
+  v1.use('/admin', adminPrivacy); // privacy requests, retention, incidents, backups
   v1.use('/admin', adminRouter);
   v1.use('/', fileRoutes);
   app.use('/api/v1', v1);

@@ -188,7 +188,7 @@ adminRouter.post('/invoices/:id/issue', validate({ params: idParam }), async (re
   const inv = await Invoice.findOneAndUpdate({ _id: req.params.id, status: 'DRAFT' }, { status: 'ISSUED', issuedAt: new Date() }, { returnDocument: 'after' });
   if (!inv) throw conflict('Only draft invoices can be issued');
   const p = await Patient.findById(inv.patientId).select('userId');
-  if (p?.userId) notify(p.userId, { type: 'INVOICE_ISSUED', title: 'New invoice', body: `Invoice ${inv.invoiceNo} is available.`, data: { invoiceId: String(inv._id) } }).catch(() => {});
+  if (p?.userId) notify(p.userId, { type: 'INVOICE_ISSUED', title: 'New invoice', body: `Invoice ${inv.invoiceNo} is available.`, data: { invoiceId: String(inv._id), patientId: String(inv.patientId) } }).catch(() => {});
   await audit(req, 'INVOICE_ISSUE', 'Invoice', inv._id);
   res.json({ invoice: inv });
 });

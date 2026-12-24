@@ -38,6 +38,7 @@ export const ADMIN_ACTIONS = [
   ['reports.view', 'See reports'],
   ['reports.export', 'Download reports (Excel, CSV, PDF)'],
   ['audit.view', 'See the audit log'],
+  ['privacy.manage', 'Privacy requests (see, correct, erase data), patient data exports and the incident log'],
   ['settings.edit', 'Edit organisation and website settings'],
   ['rules.edit', 'Edit operational rules (attendance, leave, visits, alerts)'],
 ];
@@ -48,7 +49,8 @@ export const SUPER_ADMIN_ONLY = [
   ['payroll.approve', 'Approve, reopen and lock payroll'],
 ];
 /** Salary data is personal: Admins see it only if the Super Admin turns it on. */
-export const NOT_BY_DEFAULT = ['payroll.view', 'payroll.manage'];
+// Privacy tools export whole patient records, so they too must be turned on by the Super Admin.
+export const NOT_BY_DEFAULT = ['payroll.view', 'payroll.manage', 'privacy.manage'];
 export const ALL_ACTIONS = [...ADMIN_ACTIONS, ...SUPER_ADMIN_ONLY].map(([a]) => a);
 
 export const RULE_GROUPS = {
@@ -111,6 +113,18 @@ export const RULE_GROUPS = {
       skipHolidays: { ...bool(), default: false, label: 'Do not plan care-plan visits on company holidays', help: 'Off by default: home care usually continues on holidays.' },
       maxVisitsPerDay: { ...int(1, 20), default: 8, label: 'Most visits for one nurse in a day', help: 'Used when a nurse has no limit of their own.' },
       keepInsideShift: { ...bool(), default: true, label: 'Only give a nurse visits inside their shift', help: 'Applies only to nurses who have a shift set.' },
+      assignMode: { ...choice([['SUGGEST', 'Suggest a nurse; the office confirms'], ['AUTO', 'Give the visit to the best free nurse automatically']]), default: 'SUGGEST', label: 'Visits that need a nurse, and replacements for leave', help: 'Automatic mode only uses nurses already in the patient’s care team and free at that time; anything else still comes to the office.' },
+    },
+  },
+  reminders: {
+    label: 'Reminders and health alerts',
+    help: 'Reminders to nurses, patients and families, and who is told when a reading is outside the patient’s limits. Messages never contain medical details: they say what time it is and ask to open the app.',
+    editBy: 'ADMIN',
+    fields: {
+      nurseVisitMinutesBefore: { ...int(0, 240), default: 60, label: 'Remind the nurse before each visit (minutes, 0 = off)' },
+      familyVisitMinutesBefore: { ...int(0, 1440), default: 120, label: 'Tell the patient and family before a visit (minutes, 0 = off)', help: 'Only for patients who allow messages.' },
+      medicineReminders: { ...bool(), default: true, label: 'Medicine time reminders to the patient and family', help: 'Only for medicines with times set and “remind” ticked on the patient record. The message has no medicine name.' },
+      healthAlertToDoctor: { ...bool(), default: true, label: 'Also tell the patient’s doctor when a reading is outside the limits', help: 'Admins are always told.' },
     },
   },
   vitalLimits: {
@@ -199,6 +213,17 @@ export const RULE_GROUPS = {
       newDeviceMode: { ...choice([['FLAG', 'Flag new phones for approval (they still work)'], ['OFF', 'Do not track phones']]), default: 'FLAG', label: 'New staff phones' },
       appLockMinutes: { ...int(0, 240), default: 5, label: 'Lock the app after (minutes in background)', help: '0 = lock every time the app is opened.' },
       pinRequired: { ...bool(), default: false, label: 'Staff must set an app PIN or fingerprint' },
+    },
+  },
+  privacy: {
+    label: 'Privacy and record keeping',
+    help: 'How long records are kept and how quickly privacy requests are answered. Your lawyer should set these periods; until they are set nothing is flagged or removed.',
+    editBy: 'SUPER_ADMIN',
+    fields: {
+      patientRecordYears: { ...int(0, 30), default: 0, label: 'Keep patient records for (years after discharge)', help: '0 = not set. After this, the patient appears in “Records due for review”. Nothing is deleted automatically.' },
+      staffRecordYears: { ...int(0, 30), default: 0, label: 'Keep former staff records for (years after leaving)', help: '0 = not set. Salary records may need to be kept longer for tax.' },
+      websiteEnquiryMonths: { ...int(0, 120), default: 0, label: 'Remove contact details of closed website enquiries after (months)', help: '0 = keep. Only enquiries that are closed or cancelled and never became a patient. The enquiry stays, without name, phone, email and address.' },
+      requestDueDays: { ...int(7, 90), default: 30, label: 'Answer privacy requests within (days)' },
     },
   },
   permissions: {

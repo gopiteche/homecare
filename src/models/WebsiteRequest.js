@@ -128,6 +128,7 @@ const websiteRequestSchema = new Schema(
     nurseId: { type: Schema.Types.ObjectId, ref: 'User', index: true }, // assigned care professional
     assignmentId: { type: Schema.Types.ObjectId, ref: 'Assignment' },
     patientId: { type: Schema.Types.ObjectId, ref: 'Patient' },
+    anonymisedAt: Date, // contact details removed (Rules → Privacy)
   },
   { timestamps: true },
 );

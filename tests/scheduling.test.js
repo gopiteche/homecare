@@ -91,7 +91,7 @@ describe('care plan → visits', () => {
   test('running the planner again makes nothing new', async () => {
     const r = await api('admin').post('/admin/schedule/generate', {});
     assert.equal(r.status, 200);
-    assert.deepEqual(r.body, { created: 0, needs: 0 });
+    assert.deepEqual(r.body, { created: 0, needs: 0, autoFilled: 0 });
   });
 
   test('changing the time cancels the old future visits and makes new ones; a hand-moved visit stays', async () => {

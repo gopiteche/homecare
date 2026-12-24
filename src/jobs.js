@@ -8,6 +8,10 @@ import { runNightlyClose } from './services/attendanceClose.js';
 import { autoEndDuties } from './services/dutyService.js';
 import { openLeaveYear } from './services/leaveService.js';
 import { runPayrollJobs } from './services/payroll/runService.js';
+import { runReminders } from './services/reminderService.js';
+import { runDueSchedules } from './services/reports/reportService.js';
+import { runBackupJobs } from './services/backupService.js';
+import { runRetention } from './services/privacyService.js';
 import { Consultation } from './models/index.js';
 import { CONSULT_STATUS } from './utils/constants.js';
 
@@ -35,6 +39,11 @@ export function startJobs() {
   every(5 * 60_000, 'visit-alerts', async () => {
     const r = await runVisitAlerts();
     if (r.late || r.overdue) logger.info(r, 'Visit alerts sent');
+  });
+  // Visit reminders (nurse, family) and medicine-time reminders, each sent once.
+  every(5 * 60_000, 'reminders', async () => {
+    const r = await runReminders();
+    if (r.nurse || r.family || r.medicine) logger.info(r, 'Reminders sent');
   });
   // One attendance summary for administrators each evening (after 8 pm IST).
   every(10 * 60_000, 'daily-digest', async () => {
@@ -73,6 +82,21 @@ export function startJobs() {
     await openLeaveYear();
   });
   // Accepted calls that never connected (both apps died) are closed after 10 minutes.
+  // Scheduled reports: the file stays on our server; recipients are told only that it is ready.
+  every(10 * 60_000, 'scheduled-reports', async () => {
+    const r = await runDueSchedules();
+    if (r.ran) logger.info(r, 'Scheduled reports made');
+  });
+  // Encrypted backups (daily) and restore tests (monthly), only when BACKUP_ENABLED=true.
+  every(30 * 60_000, 'backups', async () => {
+    const r = await runBackupJobs();
+    if (r.backup || r.restoreTest) logger.info(r, 'Backup jobs');
+  });
+  // Privacy: closed website enquiries lose their contact details after Rules → Privacy period.
+  every(12 * 60 * 60_000, 'retention', async () => {
+    const r = await runRetention();
+    if (r.enquiries) logger.info(r, 'Old enquiry contact details removed');
+  });
   every(60_000, 'stale-accepted', async () => {
     const r = await Consultation.updateMany(
       { status: CONSULT_STATUS.ACCEPTED, mode: { $ne: 'SCHEDULED' }, acceptedAt: { $lt: new Date(Date.now() - 10 * 60_000) } },

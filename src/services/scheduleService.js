@@ -173,11 +173,18 @@ export async function generatePlans({ planIds, now = new Date() } = {}) {
   for (const [nurse, count] of perNurse) {
     notify(nurse, { type: 'VISITS_PLANNED', title: 'New visits on your schedule', body: `${count} visit${count === 1 ? '' : 's'} added from care plans.`, push: count > 0 }).catch(() => {});
   }
+  // Automatic mode (Rules → Scheduling): give what it can to a free nurse in the care team first.
+  let autoFilled = 0;
   if (needs) {
-    const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE }).select('_id').lean();
-    for (const a of admins) notify(a._id, { type: 'VISIT_NEEDS_NURSE', title: 'Visits need a nurse', body: `${needs} care-plan visit${needs === 1 ? '' : 's'} could not be given to the usual nurse. Open Schedule to choose.` }).catch(() => {});
+    const { autoFillOpen } = await import('./replacementService.js');
+    autoFilled = (await autoFillOpen()).filled;
   }
-  return { created, needs };
+  const left = needs - autoFilled;
+  if (left > 0) {
+    const admins = await User.find({ role: ROLES.ADMIN, status: ACCOUNT_STATUS.ACTIVE }).select('_id').lean();
+    for (const a of admins) notify(a._id, { type: 'VISIT_NEEDS_NURSE', title: 'Visits need a nurse', body: `${left} care-plan visit${left === 1 ? '' : 's'} could not be given to the usual nurse. Open Schedule to choose.` }).catch(() => {});
+  }
+  return { created, needs, autoFilled };
 }
 
 /**
@@ -272,8 +279,29 @@ export async function fillNeed(needId, nurseId, { userId, alsoAssign = false, fo
   if (need.status !== 'OPEN') throw conflict('This visit has already been handled');
   const isAssigned = await Assignment.exists({ patientId: need.patientId, nurseId, active: true });
   if (!isAssigned && !alsoAssign) throw badRequest('This nurse is not in the patient’s care team. Tick “add to care team” to assign them.', undefined, 'NOT_ASSIGNED');
-  assertFree(await checkNurse(nurseId, need.scheduledStart, need.scheduledEnd), force);
-  if (!isAssigned) await Assignment.create({ patientId: need.patientId, nurseId, isPrimary: false, assignedBy: userId, reason: 'Covering a care-plan visit' });
+  assertFree(await checkNurse(nurseId, need.scheduledStart, need.scheduledEnd, { excludeVisitId: need.replacesVisitId }), force);
+  if (!isAssigned) await Assignment.create({ patientId: need.patientId, nurseId, isPrimary: false, assignedBy: userId, reason: need.replacesVisitId ? 'Covering for a nurse who is away' : 'Covering a care-plan visit' });
+  if (need.replacesVisitId) {
+    // Replacement: move the same visit to the new nurse.
+    const moved = await Visit.findOneAndUpdate(
+      { _id: need.replacesVisitId, status: V.SCHEDULED },
+      { $set: { nurseId, source: 'REPLACEMENT', manualOverride: true } },
+      { returnDocument: 'after' },
+    );
+    if (!moved) {
+      need.status = 'CANCELLED';
+      need.note = 'The visit is no longer scheduled';
+      await need.save();
+      throw conflict('This visit is no longer scheduled', 'VISIT_GONE');
+    }
+    need.status = 'FILLED';
+    need.visitId = moved._id;
+    need.decidedBy = userId;
+    need.decidedAt = new Date();
+    await need.save();
+    notify(nurseId, { type: 'VISIT_ASSIGNED', title: 'New visit scheduled', body: '1 visit added to your schedule', data: { visitId: String(moved._id) } }).catch(() => {});
+    return { need, visit: moved };
+  }
   const visit = await Visit.create({
     patientId: need.patientId, nurseId, serviceId: need.serviceId, carePlanId: need.carePlanId, scheduledStart: need.scheduledStart, scheduledEnd: need.scheduledEnd,
     source: need.preferredNurseId && String(need.preferredNurseId) !== String(nurseId) ? 'REPLACEMENT' : 'CARE_PLAN',

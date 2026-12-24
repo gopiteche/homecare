@@ -6,3 +6,5 @@ uploads/
 *.zip
 *.log
 .DS_Store
+data/tessdata/
+backups/

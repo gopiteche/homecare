@@ -58,6 +58,17 @@ const schema = z.object({
   CLINIC_TIMEZONE: z.string().default('Asia/Kolkata'), // appointment slots and reminders use this zone
   // 32-byte key, base64 (openssl rand -base64 32). Uploaded files are AES-256-GCM encrypted with it.
   FILE_ENCRYPTION_KEY: z.string().default(''),
+  // Encrypted database backups (mongodump). The key is 32 bytes, base64; keep a copy OFF the server,
+  // or the backups cannot be opened. BACKUP_DIR should be copied off the server too (see docs).
+  BACKUP_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  BACKUP_DIR: z.string().default('./backups'),
+  BACKUP_ENCRYPTION_KEY: z.string().default(''),
+  BACKUP_KEEP_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  BACKUP_HOUR_IST: z.coerce.number().int().min(0).max(23).default(2),
+  MONGODUMP_PATH: z.string().default('mongodump'),
+  MONGORESTORE_PATH: z.string().default('mongorestore'),
+  // Restore tests go to this server (default: the same server, database "<name>_restore_test").
+  RESTORE_TEST_URI: z.string().default(''),
 
   // One-time code delivery. SMS: none | twilio | msg91 | webhook.  Email: none | sendgrid | webhook.
   OTP_SMS_PROVIDER: z.enum(['none', 'twilio', 'msg91', 'webhook']).default('none'),
@@ -115,6 +126,7 @@ if (isProd) {
   if (!env.TURN_STATIC_AUTH_SECRET) problems.push('TURN_STATIC_AUTH_SECRET');
   if (env.EXPOSE_DEV_OTP) problems.push('EXPOSE_DEV_OTP must be false');
   if (!env.FILE_ENCRYPTION_KEY) problems.push('FILE_ENCRYPTION_KEY');
+  if (env.BACKUP_ENABLED && Buffer.from(env.BACKUP_ENCRYPTION_KEY, 'base64').length !== 32) problems.push('BACKUP_ENCRYPTION_KEY (32 bytes, base64) when BACKUP_ENABLED=true');
   if (env.OTP_SMS_PROVIDER === 'none' && env.OTP_EMAIL_PROVIDER === 'none') problems.push('OTP_SMS_PROVIDER or OTP_EMAIL_PROVIDER (codes cannot be delivered)');
   if (env.PAYMENT_PROVIDER === 'test') problems.push('PAYMENT_PROVIDER=test (simulated payments) is for development only');
   if (env.PAYMENT_PROVIDER === 'razorpay' && !(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET && env.RAZORPAY_WEBHOOK_SECRET)) problems.push('RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET');

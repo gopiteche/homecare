@@ -39,7 +39,8 @@ const patientSchema = new Schema(
     },
     emergencyContacts: [{ name: String, relation: String, phone: String, isPrimary: Boolean }],
     allergies: [{ substance: String, reaction: String, severity: { type: String, enum: ['MILD', 'MODERATE', 'SEVERE', 'UNKNOWN'] } }],
-    currentMedications: [{ name: String, dose: String, route: String, frequency: String, startedAt: Date, prescribedBy: String }],
+    // times: 'HH:MM' India time; remind: send the patient/family a reminder at those times (no medicine name in the message)
+    currentMedications: [{ name: String, dose: String, route: String, frequency: String, startedAt: Date, prescribedBy: String, times: [String], remind: Boolean }],
     medicalHistory: [{ condition: String, since: String, notes: String, status: { type: String, enum: ['ACTIVE', 'RESOLVED'], default: 'ACTIVE' } }],
     primaryDiagnosis: String,
     mobilityStatus: String,
@@ -59,11 +60,18 @@ const patientSchema = new Schema(
       allowCommunications: { type: Boolean, default: true },
     },
     status: { type: String, enum: ['ACTIVE', 'ON_HOLD', 'DISCHARGED', 'DECEASED'], default: 'ACTIVE', index: true },
+    dischargedAt: Date, // set when the status becomes DISCHARGED or DECEASED; starts the record-keeping period
+    anonymisedAt: Date, // identity removed (Privacy → Records due for review)
     createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   { timestamps: true },
 );
 
+patientSchema.pre('save', function setDischarged() {
+  if (!this.isModified('status')) return;
+  if (['DISCHARGED', 'DECEASED'].includes(this.status)) this.dischargedAt ??= new Date();
+  else this.dischargedAt = undefined;
+});
 patientSchema.index({ 'name.first': 'text', 'name.last': 'text', patientCode: 'text' });
 
 /** Latest decision for a consent type wins. */

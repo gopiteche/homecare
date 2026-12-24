@@ -13,6 +13,7 @@
  * the set number of days, and enough nurses are still working each day. Anything else goes to
  * the office with the reasons.
  */
+import { logger } from '../config/logger.js';
 import { Holiday, LeaveBalance, LeaveRequest, LeaveType, User } from '../models/index.js';
 import { getRules } from '../rules/service.js';
 import { ACCOUNT_STATUS, ROLES } from '../utils/constants.js';
@@ -253,6 +254,15 @@ export async function decideLeave(leaveId, { status, note, userId, auto = false,
     body: `${leaveDate(updated.startDate)} to ${leaveDate(updated.endDate)}${unpaidText}${updated.reviewNote ? ` · ${updated.reviewNote}` : ''}`,
     data: { leaveId: String(updated._id) },
   }).catch(() => {});
+  // Visits in the leave get replacement suggestions (or are moved automatically: Rules → Scheduling).
+  if (approved) {
+    try {
+      const { coverLeave } = await import('./replacementService.js');
+      await coverLeave(updated, { userId });
+    } catch (err) {
+      logger.error({ err, leaveId: String(updated._id) }, 'Leave replacements failed');
+    }
+  }
   return updated;
 }
 

@@ -6,7 +6,9 @@
  *  - "needs attention": a live list of what an administrator should act on
  * Notifications carry names of staff and patient codes only, never clinical details.
  */
-import { AttendanceCorrection, AttendanceDay, CaregiverLink, Device, IntegrityFlag, LeaveRequest, Patient, PayrollRun, Setting, SosEvent, User, Visit, VisitNeed } from '../models/index.js';
+import { AttendanceCorrection, AttendanceDay, BackupLog, CaregiverLink, DataRequest, Device, HealthAlert, IntegrityFlag, LeaveRequest, Patient, PayrollRun, SecurityIncident, Setting, SosEvent, User, Visit, VisitNeed } from '../models/index.js';
+import { OPEN_REQUEST } from '../models/privacy.js';
+import { env } from '../config/env.js';
 import { FLAG_TEXT } from './integrityService.js';
 import { kitAlerts } from './kitService.js';
 import { ACCOUNT_STATUS, ROLES, VISIT_STATUS } from '../utils/constants.js';
@@ -17,7 +19,7 @@ import { getPolicy, istDay, leaveConflicts, leaveDate, todaySnapshot } from './w
 const V = VISIT_STATUS;
 const NEED_TEXT = {
   NO_NURSE_ASSIGNED: 'no nurse assigned', NURSE_ON_LEAVE: 'usual nurse on leave', NURSE_WEEKLY_OFF: 'usual nurse’s weekly off',
-  OUTSIDE_SHIFT: 'outside the usual nurse’s shift', NURSE_BUSY: 'usual nurse busy', NURSE_FULL: 'usual nurse fully booked', NURSE_INACTIVE: 'usual nurse not active',
+  OUTSIDE_SHIFT: 'outside the usual nurse’s shift', NURSE_BUSY: 'usual nurse busy', NURSE_FULL: 'usual nurse fully booked', NURSE_INACTIVE: 'usual nurse not active', NURSE_ABSENT: 'usual nurse away',
 };
 const fullName = (n) => [n?.first, n?.last].filter(Boolean).join(' ');
 const hhmm = (d) => new Date(d).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
@@ -179,7 +181,7 @@ export async function attentionItems(now = new Date()) {
       .select('feedback scheduledStart nurseId patientId').populate('nurseId', 'name').populate('patientId', 'patientCode').limit(20).lean(),
     Visit.distinct('patientId', { status: V.SCHEDULED, scheduledStart: { $gte: now, $lte: ahead } }).then((ids) => Patient.find({ _id: { $in: ids }, 'address.geo.lat': null }).select('patientCode name').limit(20).lean()),
     Device.find({ status: 'PENDING' }).populate('userId', 'name role').sort({ firstSeenAt: 1 }).limit(30).lean(),
-    VisitNeed.find({ status: 'OPEN', scheduledStart: { $gte: now, $lte: new Date(now.getTime() + 7 * DAY_MS) } }).populate('patientId', 'patientCode').sort({ scheduledStart: 1 }).limit(30).lean(),
+    VisitNeed.find({ status: 'OPEN', scheduledStart: { $gte: now, $lte: new Date(now.getTime() + 30 * DAY_MS) } }).populate('patientId', 'patientCode').populate('awayNurseId', 'name').sort({ scheduledStart: 1 }).limit(100).lean(),
     expiringCredentials(now),
   ]);
 
@@ -188,10 +190,12 @@ export async function attentionItems(now = new Date()) {
   for (const v of overdue) items.push({ kind: 'CHECKOUT_OVERDUE', severity: 'medium', title: `${fullName(v.nurseId?.name)} has not checked out`, detail: `${v.patientId?.patientCode} · ended ${hhmm(v.scheduledEnd)}`, visitId: v._id, nurseId: v.nurseId?._id });
   for (const v of missedToday) items.push({ kind: 'MISSED_VISIT', severity: 'high', title: `Missed visit · ${v.patientId?.patientCode}`, detail: `${fullName(v.nurseId?.name)} · ${hhmm(v.scheduledStart)}`, visitId: v._id, nurseId: v.nurseId?._id });
 
+  const coveredLeaves = new Set(openNeeds.filter((n) => n.leaveId).map((n) => String(n.leaveId)));
   for (const l of [...pending, ...approvedSoon]) {
     const clashes = await leaveConflicts(l);
     const isPending = l.status === 'PENDING';
     if (!isPending && !clashes.length) continue;
+    if (!isPending && coveredLeaves.has(String(l._id))) continue; // shown as a replacements card below
     items.push({
       kind: isPending ? 'LEAVE_PENDING' : 'LEAVE_CLASH',
       severity: clashes.length ? 'high' : 'medium',
@@ -205,7 +209,24 @@ export async function attentionItems(now = new Date()) {
   for (const v of lowRatings) items.push({ kind: 'LOW_RATING', severity: 'medium', title: `Low rating (${v.feedback.rating}/5) · ${v.patientId?.patientCode}`, detail: `${fullName(v.nurseId?.name)}${v.feedback.comment ? ` · “${v.feedback.comment.slice(0, 80)}”` : ''}`, visitId: v._id, nurseId: v.nurseId?._id });
   for (const p of noLocation) items.push({ kind: 'PATIENT_LOCATION', severity: 'medium', title: `Add map location · ${p.patientCode}`, detail: 'Visits this week cannot be checked in without it', patientId: p._id });
 
-  for (const n of openNeeds) {
+  // Replacements: one card per nurse who is away, with "Use suggestions" for all of them.
+  const away = new Map();
+  for (const n of openNeeds.filter((x) => x.replacesVisitId)) {
+    const k = String(n.awayNurseId?._id || n.awayNurseId);
+    if (!away.has(k)) away.set(k, { nurse: n.awayNurseId, needs: [] });
+    away.get(k).needs.push(n);
+  }
+  for (const { nurse, needs } of away.values()) {
+    const first = needs[0];
+    items.push({
+      kind: 'REPLACEMENTS', severity: first.scheduledStart - now < 2 * DAY_MS ? 'high' : 'medium',
+      title: `Replace ${fullName(nurse?.name) || 'nurse'} · ${needs.length} visit${needs.length === 1 ? '' : 's'}`,
+      detail: `${first.reason === 'NURSE_ON_LEAVE' ? 'On leave' : 'Away'} · first ${istDay(first.scheduledStart)} ${hhmm(first.scheduledStart)}`,
+      needIds: needs.map((n) => n._id), nurseId: nurse?._id,
+    });
+  }
+  // Planner needs: the next 7 days (replacements above look 30 days ahead, as leave is planned early).
+  for (const n of openNeeds.filter((x) => !x.replacesVisitId && x.scheduledStart - now <= 7 * DAY_MS)) {
     const soon = n.scheduledStart - now < 2 * DAY_MS;
     items.push({ kind: 'VISIT_NEEDS_NURSE', severity: soon ? 'high' : 'medium', title: `Choose a nurse · ${n.patientId?.patientCode}`, detail: `${istDay(n.scheduledStart)} ${hhmm(n.scheduledStart)} · ${NEED_TEXT[n.reason] || 'needs a nurse'}`, needId: n._id, patientId: n.patientId?._id });
   }
@@ -221,6 +242,10 @@ export async function attentionItems(now = new Date()) {
     AttendanceDay.find({ needsReview: true }).populate('nurseId', 'name').sort({ date: -1 }).limit(40).lean(),
     kitAlerts(now),
   ]);
+  // Health alerts: readings outside the patient's limits (no readings in this list; open to see them).
+  for (const h of await HealthAlert.find({ status: 'OPEN' }).populate('patientId', 'patientCode').populate('nurseId', 'name').sort({ updatedAt: -1 }).limit(30).lean()) {
+    items.push({ kind: 'HEALTH_ALERT', severity: 'critical', title: `Health alert · ${h.patientId?.patientCode}`, detail: `${h.readings.length} reading${h.readings.length === 1 ? '' : 's'} outside the limits · ${fullName(h.nurseId?.name)} · ${istDay(h.updatedAt)} ${hhmm(h.updatedAt)}`, alertId: h._id, visitId: h.visitId, patientId: h.patientId?._id });
+  }
   for (const x of sos) {
     items.push({ kind: 'SOS', severity: x.status === 'OPEN' ? 'critical' : 'high', title: `SOS · ${fullName(x.nurseId?.name)}`, detail: `${x.status === 'OPEN' ? 'Not answered yet' : 'Acknowledged'} · ${istDay(x.at)} ${hhmm(x.at)}`, sosId: x._id, nurseId: x.nurseId?._id });
   }
@@ -242,6 +267,24 @@ export async function attentionItems(now = new Date()) {
 
   for (const d of newPhones) {
     items.push({ kind: 'DEVICE_PENDING', severity: 'low', title: `New phone · ${fullName(d.userId?.name)}`, detail: `${d.deviceName || 'Unknown phone'} · first used ${istDay(d.firstSeenAt)} ${hhmm(d.firstSeenAt)}`, deviceId: d._id, userId: d.userId?._id });
+  }
+
+  // Privacy requests past their due date, open personal-data incidents, backups not working.
+  for (const r of await DataRequest.find({ status: { $in: OPEN_REQUEST }, dueAt: { $lt: new Date(now.getTime() + 3 * DAY_MS) } }).select('reference type dueAt').lean()) {
+    const late = r.dueAt < now;
+    items.push({ kind: 'PRIVACY_REQUEST', severity: late ? 'high' : 'medium', title: `Privacy request ${r.reference} ${late ? 'overdue' : 'due soon'}`, detail: `${r.type.replace(/_/g, ' ').toLowerCase()} · due ${istDay(r.dueAt)}`, requestId: r._id });
+  }
+  for (const i of await SecurityIncident.find({ status: { $ne: 'CLOSED' } }).select('reference title severity personalData boardToldAt detectedAt').lean()) {
+    items.push({ kind: 'INCIDENT', severity: i.personalData && !i.boardToldAt ? 'critical' : 'high', title: `Incident ${i.reference} · ${i.title}`, detail: i.personalData && !i.boardToldAt ? 'Data Protection Board not yet told' : `since ${istDay(i.detectedAt)}`, incidentId: i._id });
+  }
+  if (env.BACKUP_ENABLED) {
+    const last = await BackupLog.findOne({ kind: 'BACKUP', status: { $ne: 'RUNNING' } }).sort({ startedAt: -1 }).lean();
+    const lastOk = await BackupLog.findOne({ kind: 'BACKUP', status: 'OK' }).sort({ startedAt: -1 }).lean();
+    if (!lastOk || now - lastOk.startedAt > 2 * DAY_MS || last?.status === 'FAILED') {
+      items.push({ kind: 'BACKUP', severity: 'high', title: last?.status === 'FAILED' ? 'The last backup failed' : 'No backup in the last 2 days', detail: lastOk ? `Last good backup ${istDay(lastOk.startedAt)}` : 'No good backup yet' });
+    }
+    const test = await BackupLog.findOne({ kind: 'RESTORE_TEST', status: { $ne: 'RUNNING' } }).sort({ startedAt: -1 }).lean();
+    if (test?.status === 'FAILED') items.push({ kind: 'BACKUP', severity: 'high', title: 'The last restore test failed', detail: istDay(test.startedAt) });
   }
 
   const rank = { critical: -1, high: 0, medium: 1, low: 2 };

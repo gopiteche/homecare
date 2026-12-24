@@ -15,12 +15,15 @@ import { badRequest, forbidden, notFound } from '../utils/errors.js';
 import { hashPassword, passwordSchema } from './auth.js';
 import { shapeVisit } from './visits.js';
 import { effectiveVitalLimits } from '../services/vitalLimits.js';
+import { DataRequest } from '../models/index.js';
+import { OPEN_REQUEST } from '../models/privacy.js';
+import { createRequest } from '../services/privacyService.js';
 
 const router = Router();
 
 const contact = z.object({ name: z.string().max(100), relation: z.string().max(50).optional(), phone: z.string().max(20), isPrimary: z.boolean().optional() });
 const allergy = z.object({ substance: z.string().max(100), reaction: z.string().max(200).optional(), severity: z.enum(['MILD', 'MODERATE', 'SEVERE', 'UNKNOWN']).optional() });
-const medication = z.object({ name: z.string().max(120), dose: z.string().max(60).optional(), route: z.string().max(40).optional(), frequency: z.string().max(60).optional(), startedAt: z.coerce.date().optional(), prescribedBy: z.string().max(100).optional() });
+const medication = z.object({ name: z.string().max(120), dose: z.string().max(60).optional(), route: z.string().max(40).optional(), frequency: z.string().max(60).optional(), startedAt: z.coerce.date().optional(), prescribedBy: z.string().max(100).optional(), times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)).max(8).optional(), remind: z.boolean().optional() });
 const history = z.object({ condition: z.string().max(200), since: z.string().max(40).optional(), notes: z.string().max(1000).optional(), status: z.enum(['ACTIVE', 'RESOLVED']).optional() });
 
 const patientBase = z.object({
@@ -187,6 +190,36 @@ router.patch(
     res.json({ privacy: ctx.patient.privacy });
   },
 );
+
+/* ------------------------------------------------- privacy requests (patient / family) */
+
+const APP_REQUEST_TYPES = ['ACCESS', 'CORRECTION', 'ERASURE', 'WITHDRAW_CONSENT', 'GRIEVANCE'];
+
+/** The patient or a family member asks to see, correct or erase data, or complains. */
+router.post(
+  '/:id/privacy-requests',
+  validate({ params: idParam, body: z.object({ type: z.enum(APP_REQUEST_TYPES), details: z.string().trim().max(1000).optional() }) }),
+  async (req, res) => {
+    const ctx = await resolvePatientAccess(req.user, req.params.id);
+    if (!['SELF', 'CAREGIVER'].includes(ctx.relation)) throw forbidden('Only the patient or their family can make this request here');
+    const open = await DataRequest.countDocuments({ patientId: ctx.patient._id, createdBy: req.user._id, status: { $in: OPEN_REQUEST } });
+    if (open >= 5) throw forbidden('You already have several open requests. We will answer them first.');
+    const r = await createRequest({
+      type: req.body.type, subject: 'PATIENT', patientId: ctx.patient._id, channel: 'APP', details: req.body.details, createdBy: req.user._id,
+      requester: { name: [req.user.name?.first, req.user.name?.last].filter(Boolean).join(' ') || 'App user', relation: ctx.relation === 'SELF' ? 'self' : 'family', phone: req.user.mobile, email: req.user.email },
+    });
+    await audit(req, 'PRIVACY_REQUEST_CREATE', 'DataRequest', r._id, undefined, { type: r.type, channel: 'APP' });
+    res.status(201).json({ request: { reference: r.reference, type: r.type, status: r.status, dueAt: r.dueAt } });
+  },
+);
+
+router.get('/:id/privacy-requests', validate({ params: idParam }), async (req, res) => {
+  const ctx = await resolvePatientAccess(req.user, req.params.id);
+  if (!['SELF', 'CAREGIVER'].includes(ctx.relation)) throw forbidden();
+  const q = { patientId: ctx.patient._id, ...(ctx.relation === 'CAREGIVER' && { createdBy: req.user._id }) };
+  const rows = await DataRequest.find(q).select('reference type status receivedAt dueAt closedAt outcome').sort({ receivedAt: -1 }).limit(30).lean();
+  res.json({ data: rows });
+});
 
 /* ------------------------------------------------------------------ caregivers */
 

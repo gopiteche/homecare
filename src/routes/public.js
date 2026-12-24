@@ -441,6 +441,29 @@ router.get('/public/media/:id', async (req, res) => {
 
 /* ------------------------------------------------------------------ requests */
 
+/**
+ * Privacy request from the website (see, correct or erase data, withdraw consent, complain).
+ * The office checks who the person is before acting. The answer never says whether an enquiry
+ * reference or phone number is known.
+ */
+const privacyBody = z.object({
+  type: z.enum(['ACCESS', 'CORRECTION', 'ERASURE', 'WITHDRAW_CONSENT', 'GRIEVANCE']),
+  name: text(100, 2),
+  phone: mobile,
+  email: optEmail,
+  enquiryReference: z.string().trim().toUpperCase().regex(/^WR-[A-Z0-9]{8}$/).optional().or(z.literal('').transform(() => undefined)),
+  details: opt(1500),
+  consent,
+  website: honeypot,
+});
+router.post('/public/privacy-requests', submitLimiter, validate({ body: privacyBody }), async (req, res) => {
+  const { type, name, phone, email, enquiryReference, details } = req.body;
+  const linked = enquiryReference ? await WebsiteRequest.findOne({ reference: enquiryReference, 'contact.phone': phone }).select('_id').lean() : null;
+  const { createRequest } = await import('../services/privacyService.js');
+  const r = await createRequest({ type, subject: 'WEBSITE_VISITOR', websiteRequestId: linked?._id, channel: 'WEBSITE', details, requester: { name, phone, email } });
+  res.status(201).json({ reference: r.reference, dueAt: r.dueAt, message: 'We have your request. We will call you to confirm who you are before we act on it.' });
+});
+
 router.post('/public/requests', submitLimiter, validate({ body: requestBody }), async (req, res) => {
   const b = req.body;
   if (b.website) throw badRequest('Request rejected'); // honeypot (schema already limits it to empty)

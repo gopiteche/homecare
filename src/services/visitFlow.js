@@ -18,10 +18,19 @@ import { ROLES, VISIT_STATUS } from '../utils/constants.js';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 import { audit } from './auditService.js';
 import { notifyPatientSide } from './automationService.js';
+import { checkVisitVitals } from './healthAlertService.js';
 import { checkPhone, raiseFlag } from './integrityService.js';
 import { postVisitUsage, usageLines } from './kitService.js';
 
 const V = VISIT_STATUS;
+
+/** May this patient's visit summaries be shown to the patient and family? */
+export async function summaryShareAllowed(patientId) {
+  const p = await Patient.findById(patientId).select('privacy consents');
+  if (!p || p.privacy?.shareSummariesWithCaregivers === false) return false;
+  const family = (p.consents || []).filter((c) => c.type === 'DATA_SHARING_FAMILY');
+  return !family.length || p.hasConsent('DATA_SHARING_FAMILY');
+}
 
 /** Load a visit the user may act on as its nurse (assignment re-checked on every write). */
 export async function loadNurseVisit(user, visitId) {
@@ -168,6 +177,8 @@ export async function saveAssessment(req, visit, body, { now = new Date() } = {}
   };
   await visit.save();
   await audit(req, body.isDraft ? 'ASSESSMENT_DRAFT_SAVE' : 'ASSESSMENT_SAVE', 'Visit', visit._id, { fields: Object.keys(body) });
+  // Readings outside the patient's limits: admins (and the doctor) are told. Never blocks saving.
+  if (body.vitals || body.vitalsLog) await checkVisitVitals(visit).catch(() => null);
   return visit;
 }
 
@@ -207,7 +218,9 @@ export async function completeVisit(req, visit, input, { source = 'ONLINE', devi
     outsideReason: place.outside ? input.outsideReason?.slice(0, 300) : undefined, source, deviceAt: source === 'OFFLINE' ? deviceAt : undefined, deviceId, flags,
   };
   visit.summary = input.summary;
-  visit.summaryApproved = input.shareSummaryWithPatient;
+  // Shared with the patient and family only when the patient allows it (privacy setting and no
+  // refusal of family sharing on record). The nurse's choice cannot override that.
+  visit.summaryApproved = !!input.shareSummaryWithPatient && (await summaryShareAllowed(visit.patientId));
   visit.assessment.isDraft = false;
   await visit.save();
   const kitMoves = await postVisitUsage(visit._id, user._id);

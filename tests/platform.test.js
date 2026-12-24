@@ -71,7 +71,7 @@ const api = (who) => {
 
 describe('migrations', () => {
   test('all migrations ran once and recorded DONE', async () => {
-    assert.deepEqual(migrationResult.map((m) => m.id), ['001-ensure-indexes', '002-rules-from-old-settings', '003-register-existing-staff-phones', '004-platform-validators', '005-scheduling', '006-fieldwork', '007-leave-payroll']);
+    assert.deepEqual(migrationResult.map((m) => m.id), ['001-ensure-indexes', '002-rules-from-old-settings', '003-register-existing-staff-phones', '004-platform-validators', '005-scheduling', '006-fieldwork', '007-leave-payroll', '008-assist', '009-reports', '010-privacy']);
     const { migrationStatus, runMigrations } = await import('../src/migrations/runner.js');
     assert.ok((await migrationStatus()).every((m) => m.status === 'DONE'));
     assert.deepEqual(await runMigrations(), [], 'second run does nothing');
@@ -199,7 +199,7 @@ describe('admin permissions', () => {
 
   test('every /admin route is listed in the action policy (no route skips the check)', async () => {
     const { matchPolicy } = await import('../src/middleware/actionPolicy.js');
-    const routers = [(await import('../src/routes/admin.js')).adminRouter, (await import('../src/routes/adminPlatform.js')).default, (await import('../src/routes/adminScheduling.js')).default, (await import('../src/routes/adminFieldwork.js')).default, (await import('../src/routes/payroll.js')).adminPayroll];
+    const routers = [(await import('../src/routes/admin.js')).adminRouter, (await import('../src/routes/adminPlatform.js')).default, (await import('../src/routes/adminScheduling.js')).default, (await import('../src/routes/adminFieldwork.js')).default, (await import('../src/routes/payroll.js')).adminPayroll, (await import('../src/routes/assist.js')).adminAssist, (await import('../src/routes/reports.js')).adminReports, (await import('../src/routes/privacy.js')).adminPrivacy];
     const missing = [];
     let count = 0;
     for (const r of routers) {
